@@ -121,6 +121,16 @@ export function formatValue(variable: VariableKey, value: number) {
   return compact(digits).format(value).replace("K", "k");
 }
 
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², 1955, 12. */
+export function formatExact(variable: VariableKey, value: number) {
+  if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
+  if (variable === "sqft") return `${plain.format(value)} ft²`;
+  if (variable === "year") return String(value);
+  return plain.format(value);
+}
+
 /** Reads "122k", "1.5M", "$1,200,000" or "1955". NaN if it isn't a number. */
 export function parseValue(text: string) {
   const match = text.trim().replace(/[$,\s]/g, "").match(/^(\d*\.?\d+)([kmb])?$/i);

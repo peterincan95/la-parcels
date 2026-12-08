@@ -5,15 +5,18 @@ import { CONFIG } from "./config.js";
 import { loadParcels, VARIABLES, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
+import { ParcelPopup } from "./ParcelPopup";
 import { Settings } from "./SettingsPanel";
 import { cityMenu, cityName, useMenu, useName, variableMenu } from "./menus";
 import { PanZoom } from "./panZoom";
-import { Renderer, variableStyle } from "./renderer";
+import { Picker } from "./picker";
+import { pointSize, Renderer, variableStyle } from "./renderer";
 import {
   ALL_CITIES,
   ALL_USES,
   countTable,
   countWhere,
+  formatExact,
   histogram,
   useMask,
   type UseKey,
@@ -57,6 +60,18 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
   const renderer = useRef<Renderer | null>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
+  const tooltip = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLDivElement>(null);
+  /** Re-reads the parcel under the pointer; set by the map effect. */
+  const updateHover = useRef(() => {});
+  // The clicked parcel, whose popup lists every variable.
+  const [selected, setSelected] = useState<number | null>(null);
+  const selectedRef = useRef<number | null>(null);
+  selectedRef.current = selected;
+  const popup = useRef<HTMLDivElement>(null);
+  const selectedMarker = useRef<HTMLDivElement>(null);
+  /** Moves the popup and its ring to the clicked parcel; set by the map effect. */
+  const placePopup = useRef(() => {});
 
   const counts = useMemo(() => countTable(parcels), [parcels]);
   const mask = useMemo(() => useMask(parcels, useKey), [parcels, useKey]);
@@ -101,19 +116,127 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
   useEffect(() => {
     const r = new Renderer(canvas.current!, parcels);
     renderer.current = r;
-    const camera = new PanZoom(plot.current!, -1, CONFIG.maxZoom, (c) => {
+    const element = plot.current!;
+    let size = { width: 1, height: 1 };
+
+    // Hover tooltip: past CONFIG.tooltipMinZoom, the shown parcel nearest the pointer.
+    let picker: Picker | null = null;   // built the first time it's needed
+    let pointer: { x: number; y: number } | null = null;
+    const hide = () => {
+      tooltip.current?.classList.remove("shown");
+      marker.current?.classList.remove("shown");
+    };
+    const view = () => ({ camera: r.camera, fill: r.fill, ...size });
+    const dotSize = () => Math.min(CONFIG.pointSizeMax, pointSize() * r.camera.zoom ** CONFIG.pointGrowth);
+    /** The shown parcel under a point on the map, or -1; only once zoomed in to the tooltip's zoom. */
+    const pick = (x: number, y: number) => {
+      if (!r.state || r.camera.zoom < CONFIG.tooltipMinZoom) return -1;
+      picker ??= new Picker(parcels);
+      const radius = Math.max(CONFIG.tooltipPickRadius, dotSize() / 2 + 2);
+      return picker.nearest(x, y, radius, view(), r.state);
+    };
+    const update = () => {
+      const state = r.state;
+      const isBusy = element.classList.contains("panning") || document.body.dataset.devEditorMode;
+      if (!pointer || !state || isBusy) return hide();
+      const i = pick(pointer.x, pointer.y);
+      // The clicked parcel's popup already shows its value.
+      if (i < 0 || i === selectedRef.current) return hide();
+      const at = picker!.screenOf(i, view());
+      const dot = dotSize();
+      const tip = tooltip.current!;
+      tip.querySelector(".tooltip-label")!.textContent = COPY.variables[state.variable];
+      tip.querySelector(".tooltip-value")!.textContent = formatExact(state.variable, parcels.values[state.variable][i]!);
+      tip.style.setProperty("--x", `${at.x}px`);
+      tip.style.setProperty("--y", `${at.y - dot / 2}px`);
+      tip.classList.add("shown");
+      const ring = marker.current!;
+      ring.style.setProperty("--x", `${at.x}px`);
+      ring.style.setProperty("--y", `${at.y}px`);
+      ring.style.setProperty("--size", `${dot + 6}px`);
+      ring.classList.add("shown");
+    };
+    updateHover.current = update;
+
+    // Click popup: anchored above the clicked parcel, or below it near the top of the map.
+    const place = () => {
+      const i = selectedRef.current;
+      const box = popup.current!;
+      const ring = selectedMarker.current!;
+      if (i === null) return ring.classList.remove("shown");
+      picker ??= new Picker(parcels);
+      const at = picker.screenOf(i, view());
+      const dot = dotSize();
+      const isBelow = at.y - dot / 2 - box.offsetHeight - 14 < 0;
+      box.classList.toggle("below", isBelow);
+      box.style.setProperty("--x", `${Math.min(size.width - box.offsetWidth / 2 - 8, Math.max(box.offsetWidth / 2 + 8, at.x))}px`);
+      box.style.setProperty("--y", `${isBelow ? at.y + dot / 2 : at.y - dot / 2}px`);
+      ring.style.setProperty("--x", `${at.x}px`);
+      ring.style.setProperty("--y", `${at.y}px`);
+      ring.style.setProperty("--size", `${dot + 6}px`);
+      ring.classList.add("shown");
+    };
+    placePopup.current = place;
+    // A click is a press and release that barely moves; drags pan instead.
+    let pressed: { x: number; y: number } | null = null;
+    const onDown = (event: PointerEvent) => {
+      pressed = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+    };
+    const onUp = (event: PointerEvent) => {
+      if (!pressed || document.body.dataset.devEditorMode) return;
+      const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
+      pressed = null;
+      if (moved > 4) return;
+      const { left, top } = element.getBoundingClientRect();
+      const i = pick(event.clientX - left, event.clientY - top);
+      setSelected(i < 0 ? null : i);
+    };
+    element.addEventListener("pointerdown", onDown);
+    element.addEventListener("pointerup", onUp);
+    // The popup sits on the map, so its own presses and wheel mustn't pan, zoom or pick.
+    const keepToPopup = (event: Event) => event.stopPropagation();
+    for (const type of ["pointerdown", "pointerup", "pointermove", "wheel"]) {
+      popup.current!.addEventListener(type, keepToPopup);
+    }
+    const onMove = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const { left, top } = element.getBoundingClientRect();
+      pointer = { x: event.clientX - left, y: event.clientY - top };
+      update();
+    };
+    const onLeave = () => {
+      pointer = null;
+      hide();
+    };
+    element.addEventListener("pointermove", onMove);
+    element.addEventListener("pointerleave", onLeave);
+
+    const camera = new PanZoom(element, -1, CONFIG.maxZoom, (c) => {
       r.camera = c;
       r.requestRender();
+      update();
+      place();
     });
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect;
+      size = { width, height };
       r.resize(width, height);
       camera.setLayout(width, height, r.fill);
+      place();
     });
-    observer.observe(plot.current!);
+    observer.observe(element);
     return () => {
       observer.disconnect();
       camera.destroy();
+      element.removeEventListener("pointermove", onMove);
+      element.removeEventListener("pointerleave", onLeave);
+      element.removeEventListener("pointerdown", onDown);
+      element.removeEventListener("pointerup", onUp);
+      for (const type of ["pointerdown", "pointerup", "pointermove", "wheel"]) {
+        popup.current?.removeEventListener(type, keepToPopup);
+      }
+      updateHover.current = () => {};
+      placePopup.current = () => {};
       renderer.current = null;
     };
   }, [parcels]);
@@ -123,7 +246,20 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
     if (!r) return;
     r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT] };
     r.requestRender();
+    updateHover.current();
   }, [variable, mask, city, range, version]);
+
+  // Place the popup once it has its content (and so its size), and close it with Escape.
+  useLayoutEffect(() => {
+    placePopup.current();
+    updateHover.current();
+    if (selected === null) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected(null);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [selected, variable, version]);
 
   // The dev editor (dev server only) edits copy and config, then calls refresh.
   useEffect(() => {
@@ -145,6 +281,8 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
         "CONFIG.mapFill": { min: 0.5, max: 1, step: 0.01 },
         "CONFIG.maxZoom": { min: 10, max: 1000, step: 10 },
         "CONFIG.histogramBins": { min: 10, max: 120, step: 1 },
+        "CONFIG.tooltipMinZoom": { min: 1, max: 100, step: 1 },
+        "CONFIG.tooltipPickRadius": { min: 2, max: 30, step: 1, unit: "px" },
       };
       for (const key of VARIABLES) {
         fields[`CONFIG.variables.${key}.colormap`] = { type: "select", options: colormaps };
@@ -267,6 +405,13 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
 
       <div className="map" ref={plot}>
         <canvas ref={canvas} role="img" aria-label={COPY.map} />
+        <div className="hover-marker" ref={marker} aria-hidden="true" />
+        <div className="hover-marker selected" ref={selectedMarker} aria-hidden="true" />
+        <ParcelPopup ref={popup} parcels={parcels} parcel={selected} variable={variable} onClose={() => setSelected(null)} />
+        <div className="tooltip" ref={tooltip} aria-hidden="true">
+          <span className="tooltip-label" />
+          <span className="tooltip-value" />
+        </div>
         <Legend variable={variable} key={version} />
       </div>
 
