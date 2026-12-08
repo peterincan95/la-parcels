@@ -72,6 +72,12 @@ export const COPY = {
     unknown: "—", // shown for a value of 0 (unknown)
   },
 
+  // Right of the headline, after the number of parcels the map shows (after the filters)
+  count: {
+    one: "plot",
+    other: "plots",
+  },
+
   map: "Map of LA County parcels, each colored by the selected variable",
   legend: "Color key",
   loading: "Loading parcels… {percent}%",

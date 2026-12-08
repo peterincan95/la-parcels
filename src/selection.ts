@@ -66,6 +66,25 @@ export function countWhere(
   return total;
 }
 
+/** How many parcels the map shows: picked use and city, a value above 0, and within range. */
+export function countShown(
+  parcels: Parcels,
+  variable: VariableKey,
+  mask: Uint8Array,
+  city: number,
+  range: [number, number],
+) {
+  const value = parcels.values[variable];
+  const { use, city: cityOf } = parcels;
+  const [lo, hi] = range;
+  let total = 0;
+  for (let i = 0; i < value.length; i++) {
+    const v = value[i]!;
+    if (v > 0 && v >= lo && v <= hi && mask[use[i]!] && (city === ALL_CITIES || cityOf[i] === city)) total++;
+  }
+  return total;
+}
+
 export interface Histogram {
   /** The smallest and largest value above 0 among the picked parcels. */
   min: number;

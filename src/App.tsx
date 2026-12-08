@@ -15,6 +15,7 @@ import {
   ALL_CITIES,
   ALL_USES,
   countTable,
+  countShown,
   countWhere,
   formatExact,
   histogram,
@@ -103,6 +104,12 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
   const countOfVariable = useCallback(
     (v: VariableKey) => countWhere(counts[v], cityCount, mask, city),
     [counts, cityCount, mask, city],
+  );
+
+  // The count over the map: from the count table, or a pass over the parcels once a range is set.
+  const shownCount = useMemo(
+    () => (range ? countShown(parcels, variable, mask, city, range) : countWhere(counts[variable], cityCount, mask, city)),
+    [parcels, counts, cityCount, variable, mask, city, range],
   );
 
   const style = variableStyle(variable);
@@ -200,6 +207,8 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
     }
     const onMove = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
+      // Over the settings button or panel, which float on the map.
+      if ((event.target as Element).closest(".settings")) return onLeave();
       const { left, top } = element.getBoundingClientRect();
       pointer = { x: event.clientX - left, y: event.clientY - top };
       update();
@@ -400,11 +409,16 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
             </svg>
           </button>
         </h1>
-        <Settings variable={variable} onChange={() => setVersion((v) => v + 1)} />
+        <div className="summary">
+          <p aria-live="polite">
+            <strong>{shownCount.toLocaleString("en-US")}</strong> {shownCount === 1 ? COPY.count.one : COPY.count.other}
+          </p>
+        </div>
       </header>
 
       <div className="map" ref={plot}>
         <canvas ref={canvas} role="img" aria-label={COPY.map} />
+        <Settings variable={variable} onChange={() => setVersion((v) => v + 1)} />
         <div className="hover-marker" ref={marker} aria-hidden="true" />
         <div className="hover-marker selected" ref={selectedMarker} aria-hidden="true" />
         <ParcelPopup ref={popup} parcels={parcels} parcel={selected} variable={variable} onClose={() => setSelected(null)} />
