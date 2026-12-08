@@ -64,6 +64,10 @@ export const CONFIG = {
   mapFill: 0.94, // share of the map's width or height the county fills at the home view
   maxZoom: 160,
 
+  // Tooltip
+  tooltipMinZoom: 12, // zoom (1 = whole county) from which hovering shows a parcel's value
+  tooltipPickRadius: 8, // CSS px; how far from a point the pointer can be and still pick it
+
   // Filter
   histogramBins: 50,
   histogramHeight: "sqrt", // linear or sqrt: how bar height follows the count

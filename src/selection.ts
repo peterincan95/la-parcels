@@ -66,6 +66,25 @@ export function countWhere(
   return total;
 }
 
+/** How many parcels the map shows: picked use and city, a value above 0, and within range. */
+export function countShown(
+  parcels: Parcels,
+  variable: VariableKey,
+  mask: Uint8Array,
+  city: number,
+  range: [number, number],
+) {
+  const value = parcels.values[variable];
+  const { use, city: cityOf } = parcels;
+  const [lo, hi] = range;
+  let total = 0;
+  for (let i = 0; i < value.length; i++) {
+    const v = value[i]!;
+    if (v > 0 && v >= lo && v <= hi && mask[use[i]!] && (city === ALL_CITIES || cityOf[i] === city)) total++;
+  }
+  return total;
+}
+
 export interface Histogram {
   /** The smallest and largest value above 0 among the picked parcels. */
   min: number;
@@ -119,6 +138,16 @@ export function formatValue(variable: VariableKey, value: number) {
   if (value < 1000) return plain.format(value);
   const digits = value < 10_000 || (value >= 1e6 && value < 1e7) ? 1 : 0;
   return compact(digits).format(value).replace("K", "k");
+}
+
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², 1955, 12. */
+export function formatExact(variable: VariableKey, value: number) {
+  if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
+  if (variable === "sqft") return `${plain.format(value)} ft²`;
+  if (variable === "year") return String(value);
+  return plain.format(value);
 }
 
 /** Reads "122k", "1.5M", "$1,200,000" or "1955". NaN if it isn't a number. */

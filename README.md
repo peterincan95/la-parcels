@@ -38,3 +38,9 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
 - Points are depth-tested on their value, so where points overlap the highest value is drawn on top.
 - The filter's histogram covers the picked parcels' values above 0, on the variable's scale. Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
+
+## Hosting
+
+- **App:** GitHub Pages. `.github/workflows/deploy-pages.yml` builds and deploys on every push to `main`.
+- **Data:** Cloudflare R2 bucket `la-parcels-data`, served at `https://la-parcels-data.peteratwoodmaps.com/<version>/`. The workflow points `VITE_DATA_URL` there and leaves `data/` out of the Pages build.
+- **New data:** after rebuilding, upload it to a new version folder with `.\scripts\upload_data.ps1 -Bucket la-parcels-data -Version <yyyy-mm>`, then change the address in the workflow. Files are cached for a year, so never overwrite a folder.

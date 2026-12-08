@@ -37,11 +37,22 @@ function Slider({
   );
 }
 
-/** The gear under the headline, and the panel it opens. */
+/** The sliders button floating over the map's top left, and the panel it opens. */
 export function Settings({ variable, onChange }: { variable: VariableKey; onChange: () => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+
+  // It floats on the map, so its presses and wheel mustn't pan, zoom or pick parcels.
+  useEffect(() => {
+    const element = root.current!;
+    const keepHere = (event: Event) => event.stopPropagation();
+    const types = ["pointerdown", "pointerup", "wheel", "dblclick"];
+    for (const type of types) element.addEventListener(type, keepHere);
+    return () => {
+      for (const type of types) element.removeEventListener(type, keepHere);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
