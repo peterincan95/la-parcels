@@ -1,0 +1,154 @@
+"""Assessor parcel roll CSV -> public/data/parcels.bin + public/data/meta.json.
+
+Usage: python scripts/prep_data.py [path/to/roll.csv]
+
+parcels.bin holds one column after another (column-major), so the app can hand
+each column to WebGL as its own buffer. Column order, types and byte offsets
+are in meta.json ("columns"). Every column has `count` entries:
+
+  x, y    uint16  longitude / latitude scaled to 0-65535 across meta.bounds
+  land    uint32  Land Value ($; under MIN_LAND is stored as 0, unknown)
+  impr    uint32  Improvement Value ($)
+  sqft    uint32  Square Footage (building area, ft²; under MIN_SQFT is stored as 0, unknown)
+  total   uint32  Total Value ($): land, improvements, fixtures and personal property
+  year    uint16  Year Built (0 = unknown)
+  units   uint16  Number of Units (capped at 65535)
+  use     uint16  index into meta.useCodes.combos (the 4 use-code levels)
+  city    uint8   index into meta.cities (City Tax Rate Area)
+
+The raw export has an empty row after every record, and some parcels have no
+coordinates; both are dropped.
+"""
+import csv
+import glob
+import json
+import os
+import struct
+import sys
+from array import array
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "public", "data")
+
+LEVELS = ["Use Code 1st Digit", "Use Code 2nd Digit", "Use Code 3rd Digit", "Use Code 4th Digit"]
+CITY = "City Tax Rate Area"
+LAT, LON = "Location Latitude", " Location Longitude"
+MIN_SQFT = 75  # smaller building areas are data errors, so they're treated as unknown
+MIN_LAND = 1000  # $; smaller land values are data errors, so they're treated as unknown
+VALUES = {"land": "Land Value", "impr": "Improvement Value", "total": "Total Value", "sqft": "Square Footage",
+          "year": "Year Built", "units": "Number of Units"}
+
+
+def clean(s):
+    return " ".join(s.split())
+
+
+def title(s):
+    """LOS ANGELES -> Los Angeles; keeps short joining words lower-case."""
+    small = {"of", "the", "and", "de", "la", "del"}
+    words = s.lower().split()
+    return " ".join(w if (i and w in small) else w[:1].upper() + w[1:] for i, w in enumerate(words))
+
+
+def num(s):
+    try:
+        return max(0, int(float(s)))
+    except ValueError:
+        return 0
+
+
+def land_value(s):
+    v = num(s)
+    return v if v >= MIN_LAND else 0
+
+
+def building_area(s):
+    v = num(s)
+    return v if v >= MIN_SQFT else 0
+
+
+def main():
+    src = sys.argv[1] if len(sys.argv) > 1 else glob.glob(os.path.join(ROOT, "Data", "*.csv"))[0]
+    rows = []  # (lon, lat, land, impr, year, units, combo, city, sqft, total)
+    combos, cities = {}, {}
+    with open(src, encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if not r["AIN"].strip():
+                continue
+            try:
+                lat, lon = float(r[LAT]), float(r[LON])
+            except ValueError:
+                continue
+            if not (32 < lat < 35.5 and -119.5 < lon < -117):
+                continue
+            combo = tuple(clean(r[c]) for c in LEVELS)
+            ci = combos.setdefault(combo, len(combos))
+            city = title(clean(r[CITY])) or "Unknown"
+            cy = cities.setdefault(city, len(cities))
+            rows.append((lon, lat, land_value(r["Land Value"]), num(r["Improvement Value"]),
+                         num(r["Year Built"]), min(65535, num(r["Number of Units"])), ci, cy,
+                         building_area(r["Square Footage"]), num(r["Total Value"])))
+    n = len(rows)
+    print(f"{n} parcels")
+
+    lon0 = min(r[0] for r in rows); lon1 = max(r[0] for r in rows)
+    lat0 = min(r[1] for r in rows); lat1 = max(r[1] for r in rows)
+
+    # Sorted lookups: cities alphabetically, combos by level names (case-insensitive)
+    city_names = sorted(cities, key=str.lower)
+    city_map = {cities[c]: i for i, c in enumerate(city_names)}
+    level_names = [sorted({c[k] for c in combos}, key=lambda s: (s == "", s.lower())) for k in range(4)]
+    level_idx = [{name: i for i, name in enumerate(names)} for names in level_names]
+    combo_list = sorted(combos, key=lambda c: tuple(level_idx[k][c[k]] for k in range(4)))
+    combo_map = {combos[c]: i for i, c in enumerate(combo_list)}
+    combo_counts = [0] * len(combo_list)
+    city_counts = [0] * len(city_names)
+
+    cols = {k: array(t) for k, t in [("x", "H"), ("y", "H"), ("land", "I"), ("impr", "I"), ("sqft", "I"), ("total", "I"),
+                                     ("year", "H"), ("units", "H"), ("use", "H"), ("city", "B")]}
+    sx, sy = 65535 / (lon1 - lon0), 65535 / (lat1 - lat0)
+    for lon, lat, land, impr, year, units, ci, cy, sqft, total in rows:
+        u, c = combo_map[ci], city_map[cy]
+        combo_counts[u] += 1
+        city_counts[c] += 1
+        cols["x"].append(round((lon - lon0) * sx))
+        cols["y"].append(round((lat - lat0) * sy))
+        cols["land"].append(land); cols["impr"].append(impr); cols["sqft"].append(sqft); cols["total"].append(total)
+        cols["year"].append(year); cols["units"].append(units)
+        cols["use"].append(u); cols["city"].append(c)
+
+    os.makedirs(OUT, exist_ok=True)
+    columns, offset = [], 0
+    with open(os.path.join(OUT, "parcels.bin"), "wb") as fh:
+        # 4-byte columns first, so every column starts on its own type's alignment
+        for k in ["land", "impr", "sqft", "total", "x", "y", "year", "units", "use", "city"]:
+            a = cols[k]
+            if sys.byteorder != "little":
+                a.byteswap()
+            fh.write(a.tobytes())
+            columns.append({"name": k, "type": {"H": "uint16", "I": "uint32", "B": "uint8"}[a.typecode],
+                            "offset": offset})
+            offset += len(a) * a.itemsize
+    meta = {
+        "count": n,
+        "bytes": offset,
+        "bounds": [lon0, lat0, lon1, lat1],
+        "columns": columns,
+        "cities": [{"name": c, "count": city_counts[i]} for i, c in enumerate(city_names)],
+        "useCodes": {
+            "levels": level_names,
+            # each combo: [level0, level1, level2, level3, count]
+            "combos": [[level_idx[k][c[k]] for k in range(4)] + [combo_counts[i]] for i, c in enumerate(combo_list)],
+        },
+    }
+    with open(os.path.join(OUT, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, separators=(",", ":"))
+    for key in ("land", "sqft"):
+        kept = sorted(v for v in cols[key] if v > 0)
+        print(f"{key} kept:", len(kept), "min/p1/p50/max:",
+              [kept[0], kept[len(kept) // 100], kept[len(kept) // 2], kept[-1]])
+    print(f"wrote {offset / 1e6:.1f} MB, {len(combo_list)} use-code combos, {len(city_names)} cities")
+
+
+if __name__ == "__main__":
+    main()
