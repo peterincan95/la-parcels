@@ -8,7 +8,7 @@
 import { CONFIG } from "./config.js";
 import { COLORMAPS } from "./colormaps.js";
 import { TYPE_CLASSES } from "./typeClasses";
-import { VARIABLES, isClassed, type HillshadeInfo, type Parcels, type VariableKey } from "./data";
+import { VARIABLES, isClassed, type HillshadeInfo, type Parcels, type Roads, type VariableKey } from "./data";
 import type { Scale } from "./selection";
 import { USER } from "./userSettings";
 
@@ -139,6 +139,7 @@ uniform float u_shadow;     // 0–1: how far the darkest slopes go towards blac
 uniform float u_highlight;  // grey added on fully lit slopes, 0–1
 uniform float u_hillOpacity; // 0–1: the hillshade over the background
 uniform float u_relief;     // 0–1: how much of the shading shows; zoomed far in it fades to flat ground
+uniform sampler2D u_roads;  // road lines, grey in the red channel
 out vec4 color;
 float noise(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
@@ -161,9 +162,54 @@ void main() {
   vec3 near = clamp(texture(u_near, v_uv).rgb * u_nearGlow, 0.0, 1.0);
   vec3 far = clamp(texture(u_far, v_uv).rgb * u_farGlow, 0.0, 1.0);
   vec3 rgb = 1.0 - (1.0 - scene) * (1.0 - near) * (1.0 - far);
+  // Roads (as in the 311 apps) show where the map is darker than they are.
+  rgb = max(rgb, vec3(texture(u_roads, v_uv).r));
   rgb += (noise(gl_FragCoord.xy) - 0.5) / 255.0;
   color = vec4(rgb, 1.0);
 }`;
+
+// Road lines (from the 311 apps), drawn into their own target, where crossings keep
+// the brighter line rather than adding up. WebGL draws lines only 1 pixel wide, so each
+// segment is a thin quad (an instance), widened in screen space, with square ends so
+// bends don't gap and soft edges against jaggies.
+const ROAD_VERTEX = `#version 300 es
+layout(location = 0) in vec2 a_corner;  // x: 0 at the segment's start, 1 at its end; y: -1 or 1 across
+layout(location = 1) in vec2 a_from;
+layout(location = 2) in vec2 a_to;
+uniform vec2 u_center;
+uniform vec2 u_scale;
+uniform vec2 u_viewport;    // device px
+uniform float u_halfWidth;  // device px
+out float v_across;         // device px from the centre line
+void main() {
+  vec2 half_viewport = 0.5 * u_viewport;
+  vec2 from = (a_from - u_center) * u_scale * half_viewport;
+  vec2 to = (a_to - u_center) * u_scale * half_viewport;
+  vec2 along = to - from;
+  float len = length(along);
+  vec2 dir = len > 0.0 ? along / len : vec2(1.0, 0.0);
+  vec2 normal = vec2(-dir.y, dir.x);
+  float reach = u_halfWidth + 0.5;  // half a pixel more, for the soft edge
+  vec2 p = mix(from, to, a_corner.x) + dir * (a_corner.x * 2.0 - 1.0) * u_halfWidth + normal * a_corner.y * reach;
+  v_across = a_corner.y * reach;
+  gl_Position = vec4(p / half_viewport, 0.0, 1.0);
+}`;
+
+const ROAD_FRAGMENT = `#version 300 es
+precision highp float;
+uniform float u_brightness;
+uniform float u_halfWidth;
+in float v_across;
+out vec4 color;
+void main() {
+  float coverage = clamp(u_halfWidth + 0.5 - abs(v_across), 0.0, 1.0);
+  color = vec4(u_brightness * coverage);
+}`;
+
+/** Roads as separate segments, one VAO per tier, so one instanced call draws a tier. */
+interface RoadLines {
+  tiers: { vao: WebGLVertexArrayObject; count: number }[];
+}
 
 interface Target {
   framebuffer: WebGLFramebuffer;
@@ -255,7 +301,9 @@ export class Renderer {
   private downsample: Pass;
   private blur: Pass;
   private composite: Pass;
-  private targets: Record<"scene" | "nearA" | "nearB" | "farA" | "farB", Target> | null = null;
+  private targets: Record<"scene" | "nearA" | "nearB" | "farA" | "farB" | "roads", Target> | null = null;
+  private roadProgram: Pass;
+  private roadLines: RoadLines | null = null;
   private uniforms = new Map<string, WebGLUniformLocation | null>();
   private valueBuffers = {} as Record<VariableKey, WebGLBuffer>;
   /** Each variable's draw order (parcel indices, lowest value first), made when first needed. */
@@ -301,7 +349,19 @@ export class Renderer {
       "u_scene", "u_near", "u_far", "u_nearGlow", "u_farGlow", "u_background",
       "u_hill0", "u_hill1", "u_hill2", "u_mask", "u_hillWeights", "u_hasHill", "u_hillExtent",
       "u_center", "u_scale", "u_flat", "u_ground", "u_shadow", "u_highlight", "u_relief", "u_hillOpacity",
+      "u_roads",
     ]);
+    {
+      const p = gl.createProgram()!;
+      gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, ROAD_VERTEX));
+      gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, ROAD_FRAGMENT));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "");
+      this.roadProgram = {
+        program: p,
+        uniforms: Object.fromEntries(["u_center", "u_scale", "u_brightness", "u_viewport", "u_halfWidth"].map((n) => [n, gl.getUniformLocation(p, n)])),
+      };
+    }
     this.emptyVao = gl.createVertexArray()!;
     this.pointsVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.pointsVao);
@@ -428,14 +488,104 @@ export class Renderer {
    * less, fading evenly in scale between.
    */
   private reliefShown() {
-    const [, lat0, , lat1] = this.parcels.meta.bounds;
-    const cssHeight = this.canvas.height / (window.devicePixelRatio || 1);
-    const metresPerPixel = ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
+    const metresPerPixel = this.metresPerPixel();
     const from = CONFIG.hillshadeFadeFrom;
     const to = CONFIG.hillshadeFadeTo;
     if (from <= to) return metresPerPixel > to ? 1 : 0;
     const t = Math.log(metresPerPixel / to) / Math.log(from / to);
     return Math.min(1, Math.max(0, t));
+  }
+
+  /** The map's scale: metres of ground per CSS pixel. */
+  metresPerPixel() {
+    const [, lat0, , lat1] = this.parcels.meta.bounds;
+    const cssHeight = this.canvas.height / (window.devicePixelRatio || 1);
+    return ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
+  }
+
+  /** Turns each road's run of vertices into separate segments, so one call draws a tier. */
+  setRoads(roads: Roads) {
+    const { gl } = this;
+    const { lineStarts, vertices, tierLineCounts } = roads;
+    const segments = new Uint16Array((vertices.length / 2 - lineStarts.length + 1) * 4);
+    const tierEnds: number[] = [];
+    let line = 0;
+    let written = 0;
+    for (const count of tierLineCounts) {
+      for (const last = line + count; line < last; line += 1) {
+        for (let vertex = lineStarts[line]!; vertex < lineStarts[line + 1]! - 1; vertex += 1) {
+          segments.set(vertices.subarray(vertex * 2, vertex * 2 + 4), written);
+          written += 4;
+        }
+      }
+      tierEnds.push(written / 2);
+    }
+    const buffer = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, segments.subarray(0, written), gl.STATIC_DRAW);
+    const corners = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    // Each segment is 4 uint16s (from x, y, to x, y); a tier's VAO starts at its first segment.
+    const tiers = tierEnds.map((end, tier) => {
+      const first = tier === 0 ? 0 : tierEnds[tier - 1]! / 2;
+      const vao = gl.createVertexArray()!;
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      for (const [location, offset] of [[1, 0], [2, 4]] as const) {
+        gl.enableVertexAttribArray(location);
+        gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 8, first * 8 + offset);
+        gl.vertexAttribDivisor(location, 1);
+      }
+      return { vao, count: end / 2 - first };
+    });
+    gl.bindVertexArray(this.pointsVao);
+    this.roadLines = { tiers };
+    this.requestRender();
+  }
+
+  /** How much of each road tier shows at this scale, 0–1 (CONFIG.roadTiers). */
+  roadTiersShown() {
+    const metresPerPixel = this.metresPerPixel();
+    return Object.values(CONFIG.roadTiers).map(({ fadeFrom, fadeTo }) =>
+      fadeFrom <= fadeTo
+        ? Number(metresPerPixel <= fadeTo)
+        : Math.min(1, Math.max(0, Math.log(fadeFrom / metresPerPixel) / Math.log(fadeFrom / fadeTo))),
+    );
+  }
+
+  /** Draws the roads into their own target, which the composite lays over the map where it's darker. */
+  private drawRoads(targets: NonNullable<Renderer["targets"]>) {
+    const { gl, roadLines, roadProgram, camera } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets.roads.framebuffer);
+    gl.viewport(0, 0, targets.roads.width, targets.roads.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!roadLines || !(USER.roads ?? true)) return;
+    gl.useProgram(roadProgram.program);
+    gl.uniform2f(roadProgram.uniforms.u_viewport!, targets.roads.width, targets.roads.height);
+    gl.uniform2f(roadProgram.uniforms.u_center!, camera.x, camera.y);
+    gl.uniform2f(roadProgram.uniforms.u_scale!, 2 * this.fill[0] * camera.zoom, 2 * this.fill[1] * camera.zoom);
+    gl.enable(gl.BLEND);
+    // Where roads cross, the brighter one shows rather than the two adding up.
+    gl.blendEquation(gl.MAX);
+    const shown = this.roadTiersShown();
+    const ratio = window.devicePixelRatio || 1;
+    Object.values(CONFIG.roadTiers).forEach(({ brightness, width }, tier) => {
+      const lines = roadLines.tiers[tier];
+      if (!shown[tier] || !lines || width <= 0) return;
+      // Lines under a device pixel are drawn at 1 pixel, fainter by the share of it they'd cover.
+      const deviceWidth = width * ratio;
+      gl.uniform1f(roadProgram.uniforms.u_halfWidth!, Math.max(deviceWidth, 1) / 2);
+      gl.uniform1f(roadProgram.uniforms.u_brightness!, brightness * shown[tier]! * Math.min(1, deviceWidth));
+      gl.bindVertexArray(lines.vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lines.count);
+    });
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.bindVertexArray(this.pointsVao);
   }
 
   /** Parcel indices sorted by the variable's value, lowest first, as an element buffer. */
@@ -500,7 +650,9 @@ export class Renderer {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
       return { framebuffer, texture, width, height };
     };
-    this.targets = { scene: target(1), nearA: target(4), nearB: target(4), farA: target(16), farB: target(16) };
+    this.targets = {
+      scene: target(1), nearA: target(4), nearB: target(4), farA: target(16), farB: target(16), roads: target(1),
+    };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -554,6 +706,7 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (state) this.drawPoints(state, camera);
+    this.drawRoads(targets);
     this.drawGlow(targets, [r!, g!, b!]);
     if (state && !this.isPreparing) {
       this.isPreparing = true;
@@ -643,6 +796,9 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, targets.farA.texture);
     gl.uniform1i(composite.uniforms.u_scene!, 0);
+    gl.activeTexture(gl.TEXTURE9);
+    gl.bindTexture(gl.TEXTURE_2D, targets.roads.texture);
+    gl.uniform1i(composite.uniforms.u_roads!, 9);
     gl.uniform1i(composite.uniforms.u_near!, 1);
     gl.uniform1i(composite.uniforms.u_far!, 2);
     gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear : 0);

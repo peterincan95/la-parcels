@@ -17,6 +17,7 @@ export interface UserSettings {
   /** Both on unless turned off. */
   cityOutlines?: boolean;
   cityLabels?: boolean;
+  roads?: boolean;
   ramps: Partial<Record<VariableKey, RampChoice>>;
 }
 

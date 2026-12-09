@@ -92,6 +92,7 @@ export const COPY = {
     rampGroups: { sequential: "Sequential", diverging: "Diverging" },
     cityOutlines: "Municipality outlines",
     cityLabels: "Municipality labels",
+    roads: "Roads",
     reset: "Reset to defaults",
   },
 
@@ -114,7 +115,7 @@ export const COPY = {
   // Bottom right of the map
   credits: {
     byline: "Peter Atwood, 2026",
-    data: "Data: LA County Assessor, U.S. Census Bureau, USGS 3DEP",
+    data: "Data: LA County Assessor, U.S. Census Bureau, USGS 3DEP, © OpenStreetMap contributors",
   },
 
   map: "Map of LA County parcels, each colored by the selected variable",
