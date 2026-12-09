@@ -7,7 +7,8 @@
  */
 import { CONFIG } from "./config.js";
 import { COLORMAPS } from "./colormaps.js";
-import { VARIABLES, type HillshadeInfo, type Parcels, type VariableKey } from "./data";
+import { TYPE_CLASSES } from "./typeClasses";
+import { VARIABLES, isClassed, type HillshadeInfo, type Parcels, type VariableKey } from "./data";
 import type { Scale } from "./selection";
 import { USER } from "./userSettings";
 
@@ -184,23 +185,48 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string) {
   return shader;
 }
 
-/** A variable's style: CONFIG's, with the visitor's ramp choice from the settings panel. */
-export const variableStyle = (key: VariableKey) => ({
-  ...(CONFIG.variables[key] as {
-    colormap: string;
-    reverseColormap: boolean;
-    scale: Scale;
-    rampMin: number;
-    rampMax: number;
-  }),
-  ...USER.ramps[key],
-});
+interface VariableStyle {
+  colormap: string;
+  reverseColormap: boolean;
+  scale: Scale;
+  rampMin: number;
+  rampMax: number;
+}
+
+/**
+ * A variable's style: CONFIG's, with the visitor's ramp choice from the settings panel.
+ * Type has one colour per class: class n sits at the centre of the ramp's nth colour.
+ */
+export const variableStyle = (key: VariableKey): VariableStyle =>
+  isClassed(key)
+    ? { colormap: "", reverseColormap: false, scale: "linear", rampMin: 0.5, rampMax: TYPE_CLASSES.length + 0.5 }
+    : { ...(CONFIG.variables[key as Exclude<VariableKey, "type">] as VariableStyle), ...USER.ramps[key] };
+
+/** Type's class colours, in class order, as [r, g, b] 0–255. */
+let classCache = { key: "", colors: [] as number[][] };
+export function classColors() {
+  const css = TYPE_CLASSES.map(({ key }) => CONFIG.variables.type.colors[key]);
+  const key = css.join(";");
+  if (key !== classCache.key) classCache = { key, colors: css.map(cssColorToRgb) };
+  return classCache.colors;
+}
+
+/** Any CSS colour as [r, g, b] 0–255, read through a 1-pixel canvas. */
+const colorCanvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+function cssColorToRgb(color: string) {
+  colorCanvas.clearRect(0, 0, 1, 1);
+  colorCanvas.fillStyle = "#000";
+  colorCanvas.fillStyle = color;
+  colorCanvas.fillRect(0, 0, 1, 1);
+  return [...colorCanvas.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+}
 
 export const pointSize = () => USER.pointSize ?? CONFIG.pointSize;
 export const pointOpacity = () => USER.pointOpacity ?? CONFIG.pointOpacity;
 
 /** The ramp's 64 colours, low to high, as [r, g, b] 0–255. */
 export function rampColors(key: VariableKey) {
+  if (isClassed(key)) return classColors();
   const { colormap, reverseColormap } = variableStyle(key);
   return colorsOf(colormap, reverseColormap);
 }
@@ -483,11 +509,10 @@ export class Renderer {
   }
 
   private updateColors(variable: VariableKey) {
-    const style = variableStyle(variable);
-    const key = `${style.colormap}:${style.reverseColormap}`;
+    const colors = rampColors(variable);
+    const key = colors.join(";");
     if (key === this.colorKey) return;
     this.colorKey = key;
-    const colors = rampColors(variable);
     const pixels = new Uint8Array(colors.length * 4);
     colors.forEach((c, i) => pixels.set([c[0]!, c[1]!, c[2]!, 255], i * 4));
     const { gl } = this;

@@ -1115,3 +1115,83 @@ body,
     cursor: pointer;
   }
 }
+
+/* Type's classed legend (after Mockups/ZoneClasses.png): every row has a swatch column
+   and a name column, so swatches line up, and group names line up with class names. */
+.legend-classed {
+  width: auto;
+  min-width: 190px;
+  padding-bottom: 12px;
+}
+
+.legend-classes {
+  display: grid;
+  grid-template-columns: 18px auto;
+  column-gap: 9px;
+  row-gap: 4px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend-classes li {
+  display: contents;
+}
+
+.legend-name {
+  grid-column: 2;
+}
+
+.legend-swatch {
+  grid-column: 1;
+  width: 18px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.legend-group .legend-name {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.legend-group:first-child .legend-name {
+  margin-top: 0;
+}
+
+/* A single-class group: its swatch sits level with the name, below the gap above it */
+.legend-single .legend-swatch {
+  margin-top: 6px;
+}
+
+.legend-class .legend-name {
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+/* The ramp picker, greyed out while Type is shown */
+.settings-colors {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-colors:disabled {
+  opacity: 0.35;
+}
+
+.settings-colors:disabled .settings-ramp,
+.settings-colors:disabled .settings-reverse {
+  cursor: not-allowed;
+}
+
+.settings-colors:disabled .settings-ramp:hover {
+  background: none;
+}
+
+.filter-button:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}

@@ -28,6 +28,7 @@ The script's docstring lists the columns. Notes on the source:
 - Values of 0 are hidden for each variable (unknown year, vacant land, no units).
 - Square footage under 75 ft² (238 parcels) and land value under $1,000 (17,232 parcels) are treated as unknown (0): those values are data errors. The cut-offs are `MIN_SQFT` and `MIN_LAND` in the prep script.
 - Total Value per Sq Ft isn't in the file: the app works it out on load (total value ÷ square footage, whole dollars), where both are known.
+- Type isn't in the file either: `src/typeClasses.ts` sorts each use code's first two levels into 15 classes on load (after `Mockups/ZoneClasses.png`, with Industrial split in three). Manufacturing takes light and heavy manufacturing, food and mineral processing; Warehousing takes warehousing and open storage; the rest, mostly parcels coded only as Industrial, go to Industrial - Other. Store takes Store and Store Combination, Office Building takes Office Building and Professional Building, 2–5 Units takes two to four units, and a missing use code has no class.
 
 ```powershell
 python scripts/prep_map.py
@@ -46,10 +47,11 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 
 ## Map
 
+- Type is coloured per class instead (`CONFIG.variables.type.colors`), with a classed legend; it has no filter, mean or ramp choice, so those are greyed out or left out while it's shown.
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
 - Points are drawn in order of value, lowest first, so where they overlap the highest value is on top.
 - Under the points, a hillshade clipped to the county (greys in `CONFIG.hillshade*`); over them, the county outline, city outlines and city names. The settings panel can turn city outlines and names off.
-- Picking a city flies the map to its parcels. Clearing the pick leaves the view where it is.
+- Picking a city flies the map to its parcels, brightens its outline and name, and fades the other outlines and names (`CONFIG.pickedCity*`, `unpickedOpacity`). Menu and outline names are matched ignoring case and accents. Clearing the pick leaves the view where it is.
 - The stats panel (top right) shows how many parcels the map shows and each variable's mean over them, leaving out unknowns. On phones it shows only the count.
 - The filter's histogram covers the picked parcels' values above 0, on the variable's scale. Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
 

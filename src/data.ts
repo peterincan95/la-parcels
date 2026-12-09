@@ -1,7 +1,11 @@
 /** Loads public/data (written by scripts/prep_data.py and scripts/prep_map.py). */
+import { typeValues } from "./typeClasses";
 
-export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "ppsf";
-export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "ppsf"];
+export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "ppsf" | "type";
+export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "ppsf", "type"];
+
+/** Variables of classes rather than amounts: coloured per class, with no ramp, filter or mean. */
+export const isClassed = (key: VariableKey) => key === "type";
 
 interface Column {
   name: string;
@@ -106,6 +110,7 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
   };
   const total = column("total") as Uint32Array;
   const sqft = column("sqft") as Uint32Array;
+  const use = column("use") as Uint16Array;
   return {
     meta,
     x: column("x") as Uint16Array,
@@ -118,8 +123,9 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
       units: column("units") as Uint16Array,
       sqft,
       ppsf: valuePerSqft(total, sqft),
+      type: typeValues(meta, use),
     },
-    use: column("use") as Uint16Array,
+    use,
     city: column("city") as Uint8Array,
   };
 }

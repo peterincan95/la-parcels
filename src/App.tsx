@@ -2,7 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
-import { loadImage, loadMap, loadParcels, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
+import { isClassed, loadImage, loadMap, loadParcels, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
 import { MapOverlay } from "./mapOverlay";
@@ -75,6 +75,8 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const panZoom = useRef<PanZoom | null>(null);
   /** Redraws the outlines and labels; set by the map effect. */
   const drawOverlay = useRef(() => {});
+  /** The picked city's name, for the overlay's highlight, or null for the whole county. */
+  const pickedCity = useRef<string | null>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
@@ -155,6 +157,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         overlay.draw(r.camera, r.fill, {
           cityLines: USER.cityOutlines ?? true,
           cityLabels: USER.cityLabels ?? true,
+          picked: pickedCity.current,
         });
       });
     };
@@ -301,6 +304,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     const r = renderer.current;
     if (!r) return;
     r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT] };
+    pickedCity.current = city === ALL_CITIES ? null : meta.cities[city]!.name;
     r.requestRender();
     drawOverlay.current();
     updateHover.current();
@@ -350,8 +354,11 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.countyLineWidth": { min: 0.5, max: 4, step: 0.25, unit: "px" },
         "CONFIG.cityLineWidth": { min: 0.25, max: 3, step: 0.25, unit: "px" },
         "CONFIG.cityLabelMinWidth": { min: 10, max: 300, step: 5, unit: "px" },
+        "CONFIG.pickedCityLineWidth": { min: 0.5, max: 6, step: 0.25, unit: "px" },
+        "CONFIG.unpickedOpacity": { min: 0, max: 1, step: 0.05 },
       };
       for (const key of VARIABLES) {
+        if (isClassed(key)) continue;
         fields[`CONFIG.variables.${key}.colormap`] = { type: "select", options: colormaps };
         const { rampMax } = variableStyle(key);
         const range = key === "year" ? { min: 1800, max: 2030, step: 1 } : { min: 1, max: rampMax * 10, step: 1 };
@@ -376,6 +383,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const chooseVariable = (v: VariableKey) => {
     setVariable(v);
     setRange(null);
+    if (isClassed(v)) setIsFilterOpen(false);
   };
 
   // The filter panel: kept on screen, with its arrow under the button.
@@ -457,6 +465,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             type="button"
             ref={filterButton}
             className={range ? "filter-button active" : "filter-button"}
+            disabled={isClassed(variable)}
             aria-label={COPY.filter.button}
             title={COPY.filter.button}
             aria-expanded={isFilterOpen}
