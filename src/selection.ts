@@ -1,5 +1,7 @@
 /** Filters, counts, histograms and value scales over the loaded parcels. */
 import { VARIABLES, type Parcels, type VariableKey } from "./data";
+import { COPY } from "./strings.js";
+import { TYPE_CLASSES } from "./typeClasses";
 
 export type Scale = "linear" | "log";
 
@@ -190,6 +192,7 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
 
 /** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², $612/ft², 1955, 12. */
 export function formatExact(variable: VariableKey, value: number) {
+  if (variable === "type") return COPY.typeClasses[TYPE_CLASSES[value - 1]!.key];
   if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
   if (variable === "sqft") return `${plain.format(value)} ft²`;
   if (variable === "ppsf") return `${money.format(value)}/ft²`;

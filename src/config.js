@@ -12,7 +12,7 @@ export const CONFIG = {
       rampMax: 20000000, // $
     },
     impr: {
-      colormap: "scm/davos",
+      colormap: "scm/lipari",
       reverseColormap: false,
       scale: "log", // linear or log
       rampMin: 10000, // $
@@ -26,7 +26,7 @@ export const CONFIG = {
       rampMax: 30000000, // $
     },
     year: {
-      colormap: "cmocean/speed",
+      colormap: "scm/managua",
       reverseColormap: false,
       scale: "linear", // linear or log
       rampMin: 1900,
@@ -52,6 +52,26 @@ export const CONFIG = {
       scale: "log", // linear or log
       rampMin: 50, // $/ft²
       rampMax: 2000, // $/ft²
+    },
+    // Type: one colour per class (names in strings.js, use codes in typeClasses.ts)
+    type: {
+      colors: {
+        single: "#ffc663",
+        twoToFive: "#ffa100",
+        fivePlus: "#a74000",
+        residentialOther: "#ffe500",
+        store: "#4cedb4",
+        office: "#5770fe",
+        commercialOther: "#5cccee",
+        manufacturing: "#fa3845",
+        warehousing: "#a3162e",
+        industrialOther: "#ff94a3",
+        dryFarm: "#abff3d",
+        irrigatedFarm: "#2bf24d",
+        institutional: "#be40de",
+        recreational: "#ff571a",
+        miscellaneous: "#8e8e8e",
+      },
     },
   },
 
@@ -79,6 +99,11 @@ export const CONFIG = {
   cityLineWidth: 1, // CSS px
   cityLabelColor: "#d0d0d0",
   cityLabelMinWidth: 70, // CSS px; a city is labelled once its largest part is this wide on screen
+  // A city picked in the menu: its outline and name stand out, and the rest fade
+  pickedCityLine: "rgb(255 255 255 / 90%)",
+  pickedCityLineWidth: 2, // CSS px
+  pickedCityLabelColor: "#ffffff",
+  unpickedOpacity: 0.3, // 0–1; the other outlines and names
 
   // Glow (as in the 311 apps): the points blurred at two sizes and screened back over them
   glowNear: 0.45, // 0–2; strength of the tight glow (a quarter of the map's resolution)
