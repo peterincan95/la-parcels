@@ -140,6 +140,14 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
               />
               {COPY.settings.cityLabels}
             </label>
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={USER.roads ?? true}
+                onChange={(event) => apply(() => (USER.roads = event.target.checked))}
+              />
+              {COPY.settings.roads}
+            </label>
           </div>
 
           <fieldset className="settings-colors" disabled={rampsOff}>

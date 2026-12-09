@@ -57,6 +57,52 @@ export interface HillshadeInfo {
 
 const BASE = import.meta.env.VITE_DATA_URL ?? "data/";
 
+/** roads.bin and roads.json (scripts/prep_roads.py), as in the 311 apps' streets. */
+export interface Roads {
+  /** Index of each line's first vertex, with one more entry for the end. Lines run in tier order. */
+  lineStarts: Uint32Array;
+  /** x, y pairs on the parcels' grid (y up). */
+  vertices: Uint16Array;
+  /** Lines in tiers 1 (highways), 2 (major roads) and 3 (local streets). */
+  tierLineCounts: number[];
+  /** Label spots, most important first, as x, y, name index and tier. */
+  anchors: Uint16Array;
+  /** Half of each label spot's chord along its road, as x and y on the grid. */
+  reach: Int16Array;
+  anchorCount: number;
+  names: string[];
+}
+
+export async function loadRoads(): Promise<Roads> {
+  const [header, buffer] = await Promise.all([
+    fetch(`${BASE}roads.json`).then((r) => {
+      if (!r.ok) throw new Error(`roads.json: ${r.status}`);
+      return r.json() as Promise<{ lineCount: number; vertexCount: number; anchorCount: number; tierLineCounts: number[]; names: string[] }>;
+    }),
+    fetch(`${BASE}roads.bin`).then((r) => {
+      if (!r.ok) throw new Error(`roads.bin: ${r.status}`);
+      return r.arrayBuffer();
+    }),
+  ]);
+  const { lineCount, vertexCount, anchorCount, tierLineCounts, names } = header;
+  // Each section starts on a 4-byte boundary.
+  let offset = 0;
+  const take = <T>(make: (start: number) => T, bytes: number) => {
+    const view = make(offset);
+    offset += Math.ceil(bytes / 4) * 4;
+    return view;
+  };
+  return {
+    lineStarts: take((o) => new Uint32Array(buffer, o, lineCount + 1), (lineCount + 1) * 4),
+    vertices: take((o) => new Uint16Array(buffer, o, vertexCount * 2), vertexCount * 4),
+    anchors: take((o) => new Uint16Array(buffer, o, anchorCount * 4), anchorCount * 8),
+    reach: take((o) => new Int16Array(buffer, o, anchorCount * 2), anchorCount * 4),
+    tierLineCounts,
+    anchorCount,
+    names,
+  };
+}
+
 export async function loadMap(): Promise<MapData> {
   const response = await fetch(`${BASE}map.json`);
   if (!response.ok) throw new Error(`map.json: ${response.status}`);

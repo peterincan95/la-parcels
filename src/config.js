@@ -92,6 +92,18 @@ export const CONFIG = {
   hillshadeFadeFrom: 30, // fully shown at this scale and further out
   hillshadeFadeTo: 6,  // gone at this scale and further in
 
+  // Roads (OpenStreetMap, built by scripts/prep_roads.py), as in the 311 apps: grey lines
+  // that show where the map is darker than they are. Each tier is `width` CSS px wide and
+  // fades in between two map scales, in metres per CSS px, up to its brightness; its names
+  // show from labelFrom in.
+  roadTiers: {
+    highways: { width: 1, brightness: 0.4, fadeFrom: 1000, fadeTo: 600, labelFrom: 20 },
+    major: { width: 1, brightness: 0.4, fadeFrom: 60, fadeTo: 30, labelFrom: 11 },
+    local: { width: 1, brightness: 0.34, fadeFrom: 16, fadeTo: 9, labelFrom: 6 },
+  },
+  roadLabelColor: "#c4c4c4",
+  roadLabelMax: 150, // names on screen at once
+
   // Outlines and labels
   countyLine: "rgb(255 255 255 / 45%)",
   countyLineWidth: 1.5, // CSS px

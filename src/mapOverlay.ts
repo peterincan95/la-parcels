@@ -5,7 +5,7 @@
  * stay even.
  */
 import { CONFIG } from "./config.js";
-import type { MapData } from "./data";
+import type { MapData, Roads } from "./data";
 import type { Camera } from "./renderer";
 
 const GRID = 65535;
@@ -13,6 +13,13 @@ const MAX_PIXEL_RATIO = 2;
 const LABEL_FONT = '500 12px Roboto, sans-serif';
 const LABEL_HALF_HEIGHT = 8;
 const LABEL_GAP = 6;
+// Road names (from the 311 apps)
+const ROAD_LABEL_FONT = "400 11.5px Roboto, sans-serif";
+const ROAD_LABEL_HALF_HEIGHT = 7;
+// Room left along the road past each end of a name, so it doesn't run off a bend.
+const ROAD_LABEL_ROOM = 8;
+// The same name isn't repeated closer than this, in CSS px.
+const ROAD_NAME_REPEAT = 240;
 
 export interface OverlayOptions {
   cityLines: boolean;
@@ -23,6 +30,9 @@ export interface OverlayOptions {
    * outlines and names fade. A name with no outline (Unincorporated) just fades the rest.
    */
   picked: string | null;
+  roads: boolean;
+  /** The map's scale, metres per CSS px, for which road names show. */
+  metresPerPixel: number;
 }
 
 /** Names compared without case, accents or punctuation: "La Canada-flintridge" is "La Cañada Flintridge". */
@@ -46,10 +56,21 @@ export class MapOverlay {
   private cities: Path2D | null = null;
   private cityPaths = new Map<string, Path2D>();
   private labelWidths = new Map<string, number>();
+  private roads: Roads | null = null;
+  /** Each road name's width, measured when first drawn. Negative until then. */
+  private roadNameWidths = new Float32Array(0);
 
   constructor(private canvas: HTMLCanvasElement, private map: MapData) {
     this.context = canvas.getContext("2d")!;
-    void document.fonts.ready.then(() => this.labelWidths.clear());
+    void document.fonts.ready.then(() => {
+      this.labelWidths.clear();
+      this.roadNameWidths.fill(-1);
+    });
+  }
+
+  setRoads(roads: Roads) {
+    this.roads = roads;
+    this.roadNameWidths = new Float32Array(roads.names.length).fill(-1);
   }
 
   resize(width: number, height: number, fill: readonly [number, number]) {
@@ -108,7 +129,89 @@ export class MapOverlay {
       context.stroke(pickedPath);
     }
 
-    if (options.cityLabels) this.drawLabels(camera, fill, toScreenX, toScreenY, picked);
+    // City names claim their space first; road names fit around them.
+    const placed: Box[] = [];
+    if (options.cityLabels) this.drawLabels(camera, fill, toScreenX, toScreenY, picked, placed);
+    if (options.roads && this.roads) {
+      context.globalAlpha = picked === null ? 1 : CONFIG.unpickedOpacity;
+      this.drawRoadLabels(camera, fill, toScreenX, toScreenY, options.metresPerPixel, placed);
+      context.globalAlpha = 1;
+    }
+  }
+
+  /**
+   * Names roads along their direction. Spots come most important first, and a name is
+   * skipped if it won't fit its stretch of road, would overlap a label already placed,
+   * or would repeat too close to the same name.
+   */
+  private drawRoadLabels(
+    camera: Camera,
+    fill: readonly [number, number],
+    toScreenX: (share: number) => number,
+    toScreenY: (share: number) => number,
+    metresPerPixel: number,
+    placed: Box[],
+  ) {
+    const { context, ratio, width, height, roadNameWidths } = this;
+    const { anchors, reach, anchorCount, names } = this.roads!;
+    const labelFrom = Object.values(CONFIG.roadTiers).map((t) => t.labelFrom);
+    if (metresPerPixel > Math.max(...labelFrom)) return;
+    const xScale = (width * fill[0] * camera.zoom) / GRID;
+    const yScale = (height * fill[1] * camera.zoom) / GRID;
+    const shownByName = new Map<number, { x: number; y: number }[]>();
+    let count = 0;
+
+    context.font = ROAD_LABEL_FONT;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.lineJoin = "round";
+    context.lineWidth = 3;
+    context.strokeStyle = "rgb(0 0 0 / 80%)";
+    context.fillStyle = CONFIG.roadLabelColor;
+
+    for (let index = 0; index < anchorCount && count < CONFIG.roadLabelMax; index += 1) {
+      const tier = anchors[index * 4 + 3]!;
+      // Spots run in tier order, so the rest are too far out as well.
+      if (metresPerPixel > labelFrom[tier - 1]!) break;
+      const x = toScreenX(anchors[index * 4]! / GRID);
+      const y = toScreenY(anchors[index * 4 + 1]! / GRID);
+      if (x < -200 || x > width + 200 || y < -200 || y > height + 200) continue;
+
+      const reachX = reach[index * 2]! * xScale;
+      const reachY = -reach[index * 2 + 1]! * yScale;
+      const name = anchors[index * 4 + 2]!;
+      let textWidth = roadNameWidths[name]!;
+      if (textWidth < 0) {
+        textWidth = context.measureText(names[name]!).width;
+        roadNameWidths[name] = textWidth;
+      }
+      if (textWidth + 2 * ROAD_LABEL_ROOM > 2 * Math.hypot(reachX, reachY)) continue;
+
+      // Turned to run along the road, but never upside down.
+      let angle = Math.atan2(reachY, reachX);
+      if (angle > Math.PI / 2) angle -= Math.PI;
+      else if (angle < -Math.PI / 2) angle += Math.PI;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const halfWidth = textWidth / 2 + LABEL_GAP;
+      const halfHeight = ROAD_LABEL_HALF_HEIGHT + LABEL_GAP;
+      const spanX = halfWidth * Math.abs(cos) + halfHeight * Math.abs(sin);
+      const spanY = halfWidth * Math.abs(sin) + halfHeight * Math.abs(cos);
+      const box = { left: x - spanX, right: x + spanX, top: y - spanY, bottom: y + spanY };
+      if (box.right < 0 || box.left > width || box.bottom < 0 || box.top > height) continue;
+      if (placed.some((o) => box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top)) continue;
+      const shown = shownByName.get(name) ?? [];
+      if (shown.some((other) => Math.hypot(other.x - x, other.y - y) < ROAD_NAME_REPEAT)) continue;
+
+      placed.push(box);
+      shown.push({ x, y });
+      shownByName.set(name, shown);
+      count += 1;
+      context.setTransform(ratio * cos, ratio * sin, -ratio * sin, ratio * cos, ratio * x, ratio * y);
+      context.strokeText(names[name]!, 0, 0);
+      context.fillText(names[name]!, 0, 0);
+    }
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
   }
 
   /** Larger cities first; a name that would overlap one already placed is skipped. */
@@ -118,6 +221,7 @@ export class MapOverlay {
     toScreenX: (share: number) => number,
     toScreenY: (share: number) => number,
     picked: string | null,
+    placed: Box[],
   ) {
     const { context, ratio, width, height } = this;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -128,7 +232,6 @@ export class MapOverlay {
     context.lineWidth = 3;
     context.strokeStyle = "rgb(0 0 0 / 75%)";
     context.fillStyle = CONFIG.cityLabelColor;
-    const placed: Box[] = [];
     const pixelsPerGridX = (width * fill[0] * camera.zoom) / GRID;
     // The picked city's name goes first, so it always shows and the others make way for it.
     const isPicked = (name: string) => picked !== null && cityKey(name) === picked;
