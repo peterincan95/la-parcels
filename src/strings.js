@@ -16,7 +16,9 @@ export const COPY = {
     year: "Year Built",
     units: "Number of Units",
     sqft: "Square Footage",
+    lot: "Lot Size",
     ppsf: "Value/ Sq Ft",
+    lpsf: "Land Value/ Lot Sq Ft",
     type: "Type",
   },
 

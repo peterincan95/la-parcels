@@ -597,7 +597,9 @@ export class Renderer {
     // value × 2^22 + index stays an exact integer in a double (values < 2^31, n < 2^22),
     // so one numeric sort orders by value and keeps the index.
     const keys = new Float64Array(n);
-    for (let i = 0; i < n; i++) keys[i] = values[i]! * 4194304 + i;
+    // Decimal values (land value per lot ft², down to fractions of a cent) sort by thousandths.
+    const scale = values instanceof Float32Array ? 1000 : 1;
+    for (let i = 0; i < n; i++) keys[i] = Math.round(values[i]! * scale) * 4194304 + i;
     keys.sort();
     const order = new Uint32Array(n);
     for (let i = 0; i < n; i++) order[i] = keys[i]! % 4194304;
@@ -727,7 +729,8 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.valueBuffers[state.variable]);
     const valueLocation = gl.getAttribLocation(this.program, "a_value");
     gl.enableVertexAttribArray(valueLocation);
-    const valueType = this.parcels.values[state.variable] instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+    const column = this.parcels.values[state.variable];
+    const valueType = column instanceof Float32Array ? gl.FLOAT : column instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     gl.vertexAttribPointer(valueLocation, 1, valueType, false, 0, 0);
 
     const ratio = window.devicePixelRatio || 1;

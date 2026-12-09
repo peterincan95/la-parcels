@@ -46,12 +46,26 @@ export const CONFIG = {
       rampMin: 500, // ft²
       rampMax: 50000, // ft²
     },
+    lot: {
+      colormap: "cmocean/speed",
+      reverseColormap: true,
+      scale: "log", // linear or log
+      rampMin: 2000, // ft²
+      rampMax: 500000, // ft²
+    },
     ppsf: {
       colormap: "scm/bamako",
       reverseColormap: false,
       scale: "log", // linear or log
       rampMin: 50, // $/ft²
       rampMax: 2000, // $/ft²
+    },
+    lpsf: {
+      colormap: "scm/imola",
+      reverseColormap: false,
+      scale: "log", // linear or log
+      rampMin: 2, // $/ft² of lot
+      rampMax: 600, // $/ft² of lot
     },
     // Type: one colour per class (names in strings.js, use codes in typeClasses.ts)
     type: {

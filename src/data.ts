@@ -1,15 +1,15 @@
 /** Loads public/data (written by scripts/prep_data.py and scripts/prep_map.py). */
 import { typeValues } from "./typeClasses";
 
-export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "ppsf" | "type";
-export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "ppsf", "type"];
+export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "lot" | "ppsf" | "lpsf" | "type";
+export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "lot", "ppsf", "lpsf", "type"];
 
 /** Variables of classes rather than amounts: coloured per class, with no ramp, filter or mean. */
 export const isClassed = (key: VariableKey) => key === "type";
 
 interface Column {
   name: string;
-  type: "uint8" | "uint16" | "uint32";
+  type: "uint8" | "uint16" | "uint32" | "float32";
   offset: number;
 }
 
@@ -32,7 +32,7 @@ export interface Parcels {
   meta: Meta;
   x: Uint16Array;
   y: Uint16Array;
-  values: Record<VariableKey, Uint32Array | Uint16Array>;
+  values: Record<VariableKey, Uint32Array | Uint16Array | Float32Array>;
   use: Uint16Array;
   city: Uint8Array;
 }
@@ -151,7 +151,7 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
   const buffer = await fetchWithProgress(`${BASE}parcels.bin`, meta.bytes, onProgress);
   const column = (name: string) => {
     const { type, offset } = meta.columns.find((c) => c.name === name)!;
-    const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[type];
+    const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array, float32: Float32Array }[type];
     return new Type(buffer, offset, meta.count);
   };
   const total = column("total") as Uint32Array;
@@ -168,7 +168,9 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
       year: column("year") as Uint16Array,
       units: column("units") as Uint16Array,
       sqft,
+      lot: column("lot") as Uint32Array,
       ppsf: valuePerSqft(total, sqft),
+      lpsf: column("lpsf") as Float32Array,
       type: typeValues(meta, use),
     },
     use,
