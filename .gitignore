@@ -1,5 +1,5 @@
 # Source data is too large for GitHub. See the README to rebuild it.
-Data/*.csv
+/Data/
 *.csv.tmp
 
 node_modules/

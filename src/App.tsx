@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
-import { loadParcels, VARIABLES, type Parcels, type VariableKey } from "./data";
+import { loadImage, loadMap, loadParcels, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
+import { MapOverlay } from "./mapOverlay";
 import { ParcelPopup } from "./ParcelPopup";
+import { StatsPanel } from "./StatsPanel";
+import { USER } from "./userSettings";
 import { Settings } from "./SettingsPanel";
 import { cityMenu, cityName, useMenu, useName, variableMenu } from "./menus";
 import { PanZoom } from "./panZoom";
@@ -14,11 +17,12 @@ import { pointSize, Renderer, variableStyle } from "./renderer";
 import {
   ALL_CITIES,
   ALL_USES,
+  cityExtent,
   countTable,
-  countShown,
   countWhere,
   formatExact,
   histogram,
+  summarize,
   useMask,
   type UseKey,
 } from "./selection";
@@ -28,25 +32,33 @@ const SCREEN_MARGIN = 16;
 const NO_LIMIT = 3.4e38;
 
 export function App() {
-  const [parcels, setParcels] = useState<Parcels | null>(null);
+  const [loaded, setLoaded] = useState<{ parcels: Parcels; map: MapData | null } | null>(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    loadParcels(setProgress).then(setParcels, (e: Error) => {
+    // The outlines are small and load alongside; without them the map still works.
+    const map = loadMap().catch((e: Error) => {
       console.error(e);
-      setError(e.message);
+      return null;
     });
+    Promise.all([loadParcels(setProgress), map]).then(
+      ([parcels, mapData]) => setLoaded({ parcels, map: mapData }),
+      (e: Error) => {
+        console.error(e);
+        setError(e.message);
+      },
+    );
   }, []);
 
   if (error) return <p className="status">{COPY.loadError}</p>;
-  if (!parcels) {
+  if (!loaded) {
     return <p className="status">{COPY.loading.replace("{percent}", String(Math.floor(progress * 100)))}</p>;
   }
-  return <ParcelMap parcels={parcels} />;
+  return <ParcelMap parcels={loaded.parcels} map={loaded.map} />;
 }
 
-function ParcelMap({ parcels }: { parcels: Parcels }) {
+function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) {
   const { meta } = parcels;
   const [useKey, setUseKey] = useState<UseKey>(ALL_USES);
   const [city, setCity] = useState(ALL_CITIES);
@@ -58,7 +70,11 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
 
   const plot = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const overlayCanvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<Renderer | null>(null);
+  const panZoom = useRef<PanZoom | null>(null);
+  /** Redraws the outlines and labels; set by the map effect. */
+  const drawOverlay = useRef(() => {});
   const filterButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
@@ -106,10 +122,12 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
     [counts, cityCount, mask, city],
   );
 
-  // The count over the map: from the count table, or a pass over the parcels once a range is set.
-  const shownCount = useMemo(
-    () => (range ? countShown(parcels, variable, mask, city, range) : countWhere(counts[variable], cityCount, mask, city)),
-    [parcels, counts, cityCount, variable, mask, city, range],
+  // The stats panel: how many parcels the map shows, and each variable's mean over them.
+  // Deferred, so dragging the filter stays smooth while it catches up.
+  const deferredRange = useDeferredValue(range);
+  const summary = useMemo(
+    () => summarize(parcels, variable, mask, city, deferredRange),
+    [parcels, variable, mask, city, deferredRange],
   );
 
   const style = variableStyle(variable);
@@ -125,6 +143,22 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
     renderer.current = r;
     const element = plot.current!;
     let size = { width: 1, height: 1 };
+
+    // Hillshade under the points, and outlines and labels over them.
+    if (map) r.setHillshade(map.hillshade, loadImage);
+    const overlay = map ? new MapOverlay(overlayCanvas.current!, map) : null;
+    let overlayFrame = 0;
+    const redrawOverlay = () => {
+      if (!overlay || overlayFrame) return;
+      overlayFrame = requestAnimationFrame(() => {
+        overlayFrame = 0;
+        overlay.draw(r.camera, r.fill, {
+          cityLines: USER.cityOutlines ?? true,
+          cityLabels: USER.cityLabels ?? true,
+        });
+      });
+    };
+    drawOverlay.current = redrawOverlay;
 
     // Hover tooltip: past CONFIG.tooltipMinZoom, the shown parcel nearest the pointer.
     let picker: Picker | null = null;   // built the first time it's needed
@@ -223,13 +257,16 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
     const camera = new PanZoom(element, -1, CONFIG.maxZoom, (c) => {
       r.camera = c;
       r.requestRender();
+      redrawOverlay();
       update();
       place();
     });
+    panZoom.current = camera;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect;
       size = { width, height };
       r.resize(width, height);
+      overlay?.resize(width, height, r.fill);
       camera.setLayout(width, height, r.fill);
       place();
     });
@@ -244,17 +281,28 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
       for (const type of ["pointerdown", "pointerup", "pointermove", "wheel"]) {
         popup.current?.removeEventListener(type, keepToPopup);
       }
+      cancelAnimationFrame(overlayFrame);
       updateHover.current = () => {};
       placePopup.current = () => {};
+      drawOverlay.current = () => {};
+      panZoom.current = null;
       renderer.current = null;
     };
-  }, [parcels]);
+  }, [parcels, map]);
+
+  // Picking a city flies to it. Clearing the pick leaves the view where it is.
+  useEffect(() => {
+    if (city === ALL_CITIES) return;
+    const extent = cityExtent(parcels, city);
+    if (extent) panZoom.current?.fitBox(...extent);
+  }, [parcels, city]);
 
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
     r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT] };
     r.requestRender();
+    drawOverlay.current();
     updateHover.current();
   }, [variable, mask, city, range, version]);
 
@@ -292,6 +340,16 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
         "CONFIG.histogramBins": { min: 10, max: 120, step: 1 },
         "CONFIG.tooltipMinZoom": { min: 1, max: 100, step: 1 },
         "CONFIG.tooltipPickRadius": { min: 2, max: 30, step: 1, unit: "px" },
+        "CONFIG.hillshadeOpacity": { min: 0, max: 1, step: 0.05 },
+        "CONFIG.hillshadeGround": { min: 0, max: 120, step: 1 },
+        "CONFIG.hillshadeShadow": { min: 0, max: 1, step: 0.05 },
+        "CONFIG.hillshadeHighlight": { min: 0, max: 150, step: 1 },
+        "CONFIG.hillshadeDetail": { min: 0.5, max: 6, step: 0.1, unit: "px" },
+        "CONFIG.hillshadeFadeFrom": { min: 1, max: 200, step: 1, unit: "m/px" },
+        "CONFIG.hillshadeFadeTo": { min: 1, max: 200, step: 1, unit: "m/px" },
+        "CONFIG.countyLineWidth": { min: 0.5, max: 4, step: 0.25, unit: "px" },
+        "CONFIG.cityLineWidth": { min: 0.25, max: 3, step: 0.25, unit: "px" },
+        "CONFIG.cityLabelMinWidth": { min: 10, max: 300, step: 5, unit: "px" },
       };
       for (const key of VARIABLES) {
         fields[`CONFIG.variables.${key}.colormap`] = { type: "select", options: colormaps };
@@ -409,15 +467,12 @@ function ParcelMap({ parcels }: { parcels: Parcels }) {
             </svg>
           </button>
         </h1>
-        <div className="summary">
-          <p aria-live="polite">
-            <strong>{shownCount.toLocaleString("en-US")}</strong> {shownCount === 1 ? COPY.count.one : COPY.count.other}
-          </p>
-        </div>
       </header>
 
       <div className="map" ref={plot}>
         <canvas ref={canvas} role="img" aria-label={COPY.map} />
+        <canvas ref={overlayCanvas} className="map-overlay" aria-hidden="true" />
+        <StatsPanel summary={summary} variable={variable} />
         <Settings variable={variable} onChange={() => setVersion((v) => v + 1)} />
         <div className="hover-marker" ref={marker} aria-hidden="true" />
         <div className="hover-marker selected" ref={selectedMarker} aria-hidden="true" />

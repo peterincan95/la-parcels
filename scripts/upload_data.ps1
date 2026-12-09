@@ -15,7 +15,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$types = @{ ".bin" = "application/octet-stream"; ".json" = "application/json" }
+$types = @{ ".bin" = "application/octet-stream"; ".json" = "application/json"; ".webp" = "image/webp"; ".png" = "image/png" }
 $source = Join-Path $PSScriptRoot "..\public\data"
 $staging = Join-Path ([System.IO.Path]::GetTempPath()) "la-parcels-upload"
 New-Item -ItemType Directory -Force $staging | Out-Null
