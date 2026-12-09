@@ -2,7 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
-import { isClassed, loadImage, loadMap, loadParcels, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
+import { isClassed, loadImage, loadMap, loadParcels, loadRoads, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
 import { MapOverlay } from "./mapOverlay";
@@ -158,9 +158,23 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
           cityLines: USER.cityOutlines ?? true,
           cityLabels: USER.cityLabels ?? true,
           picked: pickedCity.current,
+          roads: USER.roads ?? true,
+          metresPerPixel: r.metresPerPixel(),
         });
       });
     };
+
+    // Roads load after the parcels and show when they arrive; the map works without them.
+    let isGone = false;
+    loadRoads().then(
+      (roads) => {
+        if (isGone) return;
+        r.setRoads(roads);
+        overlay?.setRoads(roads);
+        redrawOverlay();
+      },
+      (e: Error) => console.error(e),
+    );
     drawOverlay.current = redrawOverlay;
 
     // Hover tooltip: past CONFIG.tooltipMinZoom, the shown parcel nearest the pointer.
@@ -285,6 +299,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         popup.current?.removeEventListener(type, keepToPopup);
       }
       cancelAnimationFrame(overlayFrame);
+      isGone = true;
       updateHover.current = () => {};
       placePopup.current = () => {};
       drawOverlay.current = () => {};
@@ -357,6 +372,14 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.pickedCityLineWidth": { min: 0.5, max: 6, step: 0.25, unit: "px" },
         "CONFIG.unpickedOpacity": { min: 0, max: 1, step: 0.05 },
       };
+      for (const tier of Object.keys(CONFIG.roadTiers)) {
+        fields[`CONFIG.roadTiers.${tier}.width`] = { min: 0, max: 8, step: 0.25, unit: "px" };
+        fields[`CONFIG.roadTiers.${tier}.brightness`] = { min: 0, max: 1, step: 0.01 };
+        for (const key of ["fadeFrom", "fadeTo", "labelFrom"]) {
+          fields[`CONFIG.roadTiers.${tier}.${key}`] = { min: 1, max: 1000, step: 1, unit: "m/px" };
+        }
+      }
+      fields["CONFIG.roadLabelMax"] = { min: 0, max: 500, step: 10 };
       for (const key of VARIABLES) {
         if (isClassed(key)) continue;
         fields[`CONFIG.variables.${key}.colormap`] = { type: "select", options: colormaps };

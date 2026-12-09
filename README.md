@@ -13,6 +13,7 @@ Sources, all in `Data/` (not in git):
 
 - The LA County Assessor parcel data roll (2026), a 1.1 GB CSV.
 - `LACountyBoundary.geojson` and `IncorporatedPlaces/` (Census incorporated places, a shapefile), both in Web Mercator. `CDP/` (unincorporated census places) isn't used yet.
+- `Roads/Roads_Clipped.shp`: OpenStreetMap roads (Geofabrik's roads layer), clipped to the county.
 - `DEM_Mosaic.tif`: a 1 arc-second (about 30 m) elevation mosaic in longitude/latitude, 119°W–117°W and 33°N–35°N.
 
 ```powershell
@@ -36,6 +37,12 @@ python scripts/prep_map.py
 
 then writes the backdrop into `public/data`: `map.json` (county and city outlines and label points, about 140 kB), three hillshades and a county mask. The DEM is already in the map's equirectangular grid, so it's cropped rather than warped, and shaded with each row's true cell width. The hillshades come from the DEM averaged over 8 × 8, 3 × 3 and 1 × 1 cells (about 240 m, 90 m and 30 m), so zoomed out the relief is generalized rather than noisy; the map blends between them by zoom (`CONFIG.hillshadeDetail`). The DEM stops at 33°N, so San Clemente Island has an outline but no hillshade.
 
+```powershell
+python scripts/prep_roads.py
+```
+
+writes `roads.bin` (3.6 MB) and `roads.json` (road names), as the 311 apps' `build_streets.py` does. Roads go in three tiers: highways (motorways and links), major roads (primary and secondary) and local streets (tertiary and residential). Segments of one tier and name are dissolved into as few lines as they join into, then simplified to about 3 m: 212,097 segments become 90,333 lines. Each named road gets label spots along its straighter stretches.
+
 ## Run
 
 ```powershell
@@ -51,6 +58,7 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
 - Points are drawn in order of value, lowest first, so where they overlap the highest value is on top.
 - Under the points, a hillshade clipped to the county (greys in `CONFIG.hillshade*`); over them, the county outline, city outlines and city names. The settings panel can turn city outlines and names off.
+- Roads, as in the 311 apps: grey lines (each tier `width` CSS px wide, drawn as thin quads since WebGL lines are 1 pixel) that show where the map is darker than they are, each tier fading in by map scale, with names along them closer in (`CONFIG.roadTiers`). They load after the parcels, and the settings panel can hide them.
 - Picking a city flies the map to its parcels, brightens its outline and name, and fades the other outlines and names (`CONFIG.pickedCity*`, `unpickedOpacity`). Menu and outline names are matched ignoring case and accents. Clearing the pick leaves the view where it is.
 - The stats panel (top right) shows how many parcels the map shows and each variable's mean over them, leaving out unknowns. On phones it shows only the count.
 - The filter's histogram covers the picked parcels' values above 0, on the variable's scale. Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
