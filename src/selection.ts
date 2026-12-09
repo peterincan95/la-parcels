@@ -111,7 +111,8 @@ export function summarize(
 export function formatMean(variable: VariableKey, value: number) {
   if (Number.isNaN(value)) return "–";
   if (variable === "units") return value.toFixed(1);
-  return formatExact(variable, Math.round(value));
+  // Land value per lot ft² can average under a dollar, so it keeps its decimals.
+  return formatExact(variable, variable === "lpsf" ? value : Math.round(value));
 }
 
 /**
@@ -180,9 +181,12 @@ const compact = (digits: number) =>
   new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: digits });
 const plain = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
-/** 950, 122k, 1.5M; years as they are. */
+const small = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
+
+/** 0.5, 950, 122k, 1.5M; years as they are. */
 export function formatValue(variable: VariableKey, value: number) {
   if (variable === "year") return String(Math.round(value));
+  if (value < 10) return small.format(value);
   if (value < 1000) return plain.format(value);
   const digits = value < 10_000 || (value >= 1e6 && value < 1e7) ? 1 : 0;
   return compact(digits).format(value).replace("K", "k");
@@ -194,7 +198,9 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
 export function formatExact(variable: VariableKey, value: number) {
   if (variable === "type") return COPY.typeClasses[TYPE_CLASSES[value - 1]!.key];
   if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
-  if (variable === "sqft") return `${plain.format(value)} ft²`;
+  if (variable === "sqft" || variable === "lot") return `${plain.format(value)} ft²`;
+  // Land on big rural lots goes for cents a square foot.
+  if (variable === "lpsf") return value < 10 ? `$${small.format(value)}/ft²` : `${money.format(value)}/ft²`;
   if (variable === "ppsf") return `${money.format(value)}/ft²`;
   if (variable === "year") return String(value);
   return plain.format(value);
@@ -210,7 +216,9 @@ export function parseValue(text: string) {
 
 /** Rounds a slider value to something readable: whole years and units, 2 significant digits of money. */
 export function niceValue(variable: VariableKey, value: number) {
-  if (variable === "year" || variable === "units" || value < 100) return Math.round(value);
+  if (variable === "year" || variable === "units") return Math.round(value);
+  if (value <= 0) return 0;
+  if (value < 100 && variable !== "lpsf") return Math.round(value);
   const step = 10 ** (Math.floor(Math.log10(value)) - 1);
   return Math.round(value / step) * step;
 }
