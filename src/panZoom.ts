@@ -8,6 +8,9 @@ const PAN_MARGIN = 0.12;
 const WHEEL_SPEED = 0.002;
 const PINCH_WHEEL_SPEED = 0.012;
 const LINE_HEIGHT_PIXELS = 16;
+// Wheel zoom eases in rather than jumping: each frame closes this share of the gap
+// per millisecond, as a time constant (63% of the way in this long, 95% in three times it).
+const WHEEL_EASE_MS = 60;
 // How long fitBox takes to fly there.
 const FLY_MS = 800;
 
@@ -35,6 +38,8 @@ export class PanZoom {
   private isLocked = false;
   private pointers = new Map<number, Pointer>();
   private flight = 0;
+  /** Wheel zoom still to come, as a log of the zoom factor, and where it's centred. */
+  private glide = { frame: 0, remaining: 0, shareX: 0.5, shareY: 0.5, last: 0 };
 
   /** `yDirection` is 1 if the data's y runs down the plot, and -1 if it runs up. */
   constructor(
@@ -52,6 +57,7 @@ export class PanZoom {
 
   destroy() {
     this.stopFlight();
+    this.stopGlide();
     this.plot.removeEventListener("wheel", this.onWheel);
     this.plot.removeEventListener("pointerdown", this.onPointerDown);
     this.plot.removeEventListener("pointermove", this.onPointerMove);
@@ -83,6 +89,7 @@ export class PanZoom {
 
   reset() {
     this.stopFlight();
+    this.stopGlide();
     this.moveTo(HOME);
   }
 
@@ -92,6 +99,7 @@ export class PanZoom {
    */
   fitBox(x0: number, y0: number, x1: number, y1: number, padding = 0.8) {
     this.stopFlight();
+    this.stopGlide();
     const zoom = clamp(
       Math.min(padding / (Math.max(x1 - x0, 1e-6) * this.fill[0]), padding / (Math.max(y1 - y0, 1e-6) * this.fill[1])),
       1,
@@ -115,6 +123,37 @@ export class PanZoom {
   private stopFlight() {
     cancelAnimationFrame(this.flight);
     this.flight = 0;
+  }
+
+  private stopGlide() {
+    cancelAnimationFrame(this.glide.frame);
+    this.glide.frame = 0;
+    this.glide.remaining = 0;
+  }
+
+  /** Adds wheel zoom to the glide: it eases in over the next few frames, around the pointer. */
+  private glideZoom(shareX: number, shareY: number, logFactor: number) {
+    const glide = this.glide;
+    glide.remaining += logFactor;
+    glide.shareX = shareX;
+    glide.shareY = shareY;
+    if (glide.frame) return;
+    glide.last = performance.now();
+    const step = (now: number) => {
+      // A frame's timestamp can be a little before the glide began, so never count backwards.
+      const elapsed = clamp(now - glide.last, 0, 100);
+      glide.last = now;
+      let part = glide.remaining * (1 - Math.exp(-elapsed / WHEEL_EASE_MS));
+      // Finish once what's left is too small to see.
+      if (Math.abs(glide.remaining - part) < 1e-3) part = glide.remaining;
+      glide.remaining -= part;
+      const before = this.camera.zoom;
+      this.zoomAround(glide.shareX, glide.shareY, Math.exp(part));
+      // At the zoom limits there's nowhere left to go.
+      if (part !== 0 && this.camera.zoom === before) glide.remaining = 0;
+      glide.frame = glide.remaining !== 0 ? requestAnimationFrame(step) : 0;
+    };
+    glide.frame = requestAnimationFrame(step);
   }
 
   /** The share of the data under a share of the plot's width. */
@@ -171,7 +210,13 @@ export class PanZoom {
       : event.deltaY;
     const speed = event.ctrlKey ? PINCH_WHEEL_SPEED : WHEEL_SPEED;
     const [shareX, shareY] = this.share(event.clientX, event.clientY);
-    this.zoomAround(shareX, shareY, Math.exp(-pixels * speed));
+    // Trackpad pinches (ctrlKey) already move smoothly and should follow the fingers exactly.
+    if (event.ctrlKey) {
+      this.stopGlide();
+      this.zoomAround(shareX, shareY, Math.exp(-pixels * speed));
+    } else {
+      this.glideZoom(shareX, shareY, -pixels * speed);
+    }
   };
 
   private onPointerDown = (event: PointerEvent) => {
@@ -182,6 +227,7 @@ export class PanZoom {
     if (x < left || x > right || y < top || y > bottom) return;
     event.preventDefault();
     this.stopFlight();
+    this.stopGlide();
     this.plot.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x, y });
     this.plot.classList.add("panning");

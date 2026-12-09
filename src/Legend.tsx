@@ -1,5 +1,8 @@
-import type { VariableKey } from "./data";
+import { Fragment } from "react";
+import { isClassed, type VariableKey } from "./data";
 import { gradientCss, rampColors, variableStyle } from "./renderer";
+import { CONFIG } from "./config.js";
+import { TYPE_CLASSES, type TypeGroup } from "./typeClasses";
 import { formatValue, toT } from "./selection";
 import { COPY } from "./strings.js";
 
@@ -27,7 +30,52 @@ function linearTicks(min: number, max: number) {
   return ticks;
 }
 
+/**
+ * Type's key, after Mockups/ZoneClasses.png: a group's classes under its name, and a
+ * class on its own (Institutional) as a swatch beside a name of a group's size. Every row
+ * is a swatch column and a name column, so all swatches and all names line up.
+ */
+function ClassLegend() {
+  const rows: { group?: TypeGroup; classes: (typeof TYPE_CLASSES)[number][] }[] = [];
+  for (const c of TYPE_CLASSES) {
+    const group = "group" in c ? c.group : undefined;
+    const last = rows.at(-1);
+    if (group && last?.group === group) last.classes.push(c);
+    else rows.push({ group, classes: [c] });
+  }
+  const swatch = (key: (typeof TYPE_CLASSES)[number]["key"]) => (
+    <span className="legend-swatch" style={{ background: CONFIG.variables.type.colors[key] }} />
+  );
+  const name = (text: string) => <span className="legend-name">{text}</span>;
+  return (
+    <figure className="legend legend-classed" aria-label={COPY.legend}>
+      <figcaption className="legend-title">{COPY.variables.type}</figcaption>
+      <ul className="legend-classes">
+        {rows.map(({ group, classes }) =>
+          group ? (
+            <Fragment key={group}>
+              <li className="legend-group">{name(COPY.typeGroups[group])}</li>
+              {classes.map(({ key }) => (
+                <li key={key} className="legend-class">
+                  {swatch(key)}
+                  {name(COPY.typeClasses[key])}
+                </li>
+              ))}
+            </Fragment>
+          ) : (
+            <li key={classes[0]!.key} className="legend-group legend-single">
+              {swatch(classes[0]!.key)}
+              {name(COPY.typeClasses[classes[0]!.key])}
+            </li>
+          ),
+        )}
+      </ul>
+    </figure>
+  );
+}
+
 export function Legend({ variable }: { variable: VariableKey }) {
+  if (isClassed(variable)) return <ClassLegend />;
   const { scale, rampMin, rampMax } = variableStyle(variable);
   const ticks = scale === "log" ? logTicks(rampMin, rampMax) : linearTicks(rampMin, rampMax);
 

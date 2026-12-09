@@ -1,8 +1,8 @@
-import { VARIABLES, type VariableKey } from "./data";
+import { VARIABLES, isClassed, type VariableKey } from "./data";
 import { formatMean, type Summary } from "./selection";
 import { COPY } from "./strings.js";
 
-/** Top right of the map: how many parcels it shows, and each variable's mean over them. */
+/** Top right of the map: how many parcels it shows, and each variable's mean over them (Type has none). */
 export function StatsPanel({ summary, variable }: { summary: Summary; variable: VariableKey }) {
   const { count, means } = summary;
   return (
@@ -12,7 +12,7 @@ export function StatsPanel({ summary, variable }: { summary: Summary; variable: 
       </p>
       <h2 className="stats-heading">{COPY.stats.mean}</h2>
       <dl className="stats-means">
-        {VARIABLES.map((key) => (
+        {VARIABLES.filter((key) => !isClassed(key)).map((key) => (
           <div key={key} className={key === variable ? "current" : undefined}>
             <dt>{COPY.variables[key]}</dt>
             <dd>{formatMean(key, means[key])}</dd>

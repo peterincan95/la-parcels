@@ -17,6 +17,32 @@ export const COPY = {
     units: "Number of Units",
     sqft: "Square Footage",
     ppsf: "Value/ Sq Ft",
+    type: "Type",
+  },
+
+  // Type's classes, as the legend groups them (from Mockups/ZoneClasses.png)
+  typeGroups: {
+    residential: "Residential",
+    commercial: "Commercial",
+    industrial: "Industrial",
+    farm: "Farm",
+  },
+  typeClasses: {
+    single: "Single Unit",
+    twoToFive: "2-5 Units",
+    fivePlus: "5+ Units",
+    residentialOther: "Residential - Other",
+    store: "Store",
+    office: "Office Building",
+    commercialOther: "Commercial - Other",
+    manufacturing: "Manufacturing",
+    warehousing: "Warehousing",
+    industrialOther: "Industrial - Other",
+    dryFarm: "Dry Farm",
+    irrigatedFarm: "Irrigated Farm",
+    institutional: "Institutional",
+    recreational: "Recreational",
+    miscellaneous: "Miscellaneous",
   },
 
   useMenu: {
@@ -78,7 +104,7 @@ export const COPY = {
   // The stats panel, top right of the map: the number of parcels shown (after the filters),
   // then each variable's mean over them
   stats: {
-    mean: "Mean",
+    mean: "Average",
   },
   count: {
     one: "plot",

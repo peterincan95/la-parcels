@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { VariableKey } from "./data";
+import { isClassed, type VariableKey } from "./data";
 import { colorsOf, gradientCss, pointOpacity, pointSize, variableStyle } from "./renderer";
 import { COPY } from "./strings.js";
 import { darkFirstReverse, RAMP_GROUPS, resetUser, saveUser, USER } from "./userSettings";
@@ -79,6 +79,8 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
   };
 
   const { colormap, reverseColormap } = variableStyle(variable);
+  // Type has a colour per class (set in config), so its ramps are greyed out.
+  const rampsOff = isClassed(variable);
   const chooseRamp = (id: string) =>
     apply(() => (USER.ramps[variable] = { colormap: id, reverseColormap: darkFirstReverse(id) }));
 
@@ -140,6 +142,7 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
             </label>
           </div>
 
+          <fieldset className="settings-colors" disabled={rampsOff}>
           <div className="settings-ramps-head">
             <h2>{COPY.settings.colors.replace("{variable}", COPY.variables[variable])}</h2>
             <label className="settings-reverse">
@@ -157,7 +160,7 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
             {RAMP_GROUPS.map(({ type, maps }) => [
               <h3 key={type} className="settings-ramp-group">{COPY.settings.rampGroups[type]}</h3>,
               ...maps.map((map) => {
-              const isChosen = map.id === colormap;
+              const isChosen = !rampsOff && map.id === colormap;
               const reverse = isChosen ? reverseColormap : darkFirstReverse(map.id);
               return (
                 <button
@@ -175,6 +178,7 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
               }),
             ])}
           </div>
+          </fieldset>
 
           <button type="button" className="settings-reset" onClick={() => apply(resetUser)}>
             {COPY.settings.reset}
