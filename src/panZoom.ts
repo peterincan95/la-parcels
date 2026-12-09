@@ -8,6 +8,8 @@ const PAN_MARGIN = 0.12;
 const WHEEL_SPEED = 0.002;
 const PINCH_WHEEL_SPEED = 0.012;
 const LINE_HEIGHT_PIXELS = 16;
+// How long fitBox takes to fly there.
+const FLY_MS = 800;
 
 interface Pointer {
   x: number;
@@ -32,6 +34,7 @@ export class PanZoom {
   private isEnabled = true;
   private isLocked = false;
   private pointers = new Map<number, Pointer>();
+  private flight = 0;
 
   /** `yDirection` is 1 if the data's y runs down the plot, and -1 if it runs up. */
   constructor(
@@ -48,6 +51,7 @@ export class PanZoom {
   }
 
   destroy() {
+    this.stopFlight();
     this.plot.removeEventListener("wheel", this.onWheel);
     this.plot.removeEventListener("pointerdown", this.onPointerDown);
     this.plot.removeEventListener("pointermove", this.onPointerMove);
@@ -78,7 +82,39 @@ export class PanZoom {
   }
 
   reset() {
+    this.stopFlight();
     this.moveTo(HOME);
+  }
+
+  /**
+   * Flies to show a box of the data (shares, y as the data runs), filling `padding` of
+   * the plot. The wheel or a drag takes over at once.
+   */
+  fitBox(x0: number, y0: number, x1: number, y1: number, padding = 0.8) {
+    this.stopFlight();
+    const zoom = clamp(
+      Math.min(padding / (Math.max(x1 - x0, 1e-6) * this.fill[0]), padding / (Math.max(y1 - y0, 1e-6) * this.fill[1])),
+      1,
+      this.maxZoom,
+    );
+    const start = this.camera;
+    const end = this.limited({ zoom, x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
+    const began = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - began) / FLY_MS);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      // Zoom moves evenly in scale; the centre moves so the view's edges glide rather than lurch.
+      const z = start.zoom * (end.zoom / start.zoom) ** eased;
+      const along = start.zoom === end.zoom ? eased : (1 / start.zoom - 1 / z) / (1 / start.zoom - 1 / end.zoom);
+      this.moveTo({ zoom: z, x: start.x + (end.x - start.x) * along, y: start.y + (end.y - start.y) * along });
+      this.flight = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    this.flight = requestAnimationFrame(step);
+  }
+
+  private stopFlight() {
+    cancelAnimationFrame(this.flight);
+    this.flight = 0;
   }
 
   /** The share of the data under a share of the plot's width. */
@@ -129,6 +165,7 @@ export class PanZoom {
   private onWheel = (event: WheelEvent) => {
     if (this.isLocked) return;
     event.preventDefault();
+    this.stopFlight();
     const pixels = event.deltaMode === WheelEvent.DOM_DELTA_LINE
       ? event.deltaY * LINE_HEIGHT_PIXELS
       : event.deltaY;
@@ -144,6 +181,7 @@ export class PanZoom {
     const { clientX: x, clientY: y } = event;
     if (x < left || x > right || y < top || y > bottom) return;
     event.preventDefault();
+    this.stopFlight();
     this.plot.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x, y });
     this.plot.classList.add("panning");

@@ -46,6 +46,13 @@ export const CONFIG = {
       rampMin: 500, // ft²
       rampMax: 50000, // ft²
     },
+    ppsf: {
+      colormap: "scm/bamako",
+      reverseColormap: false,
+      scale: "log", // linear or log
+      rampMin: 50, // $/ft²
+      rampMax: 2000, // $/ft²
+    },
   },
 
   // Points
@@ -54,6 +61,24 @@ export const CONFIG = {
   pointGrowth: 0.6,  // size grows as zoom to this power
   pointSizeMax: 16.5, // CSS px
   roundPointsFrom: 4, // CSS px; smaller points are drawn as squares
+
+  // Hillshade, under the points and clipped to the county (built by scripts/prep_map.py)
+  hillshadeOpacity: 0.65, // 0–1; the hillshade over the background (0 hides it)
+  hillshadeGround: 30, // 0–255; grey of flat ground
+  hillshadeShadow: 1, // 0–1; how far the darkest slopes go towards black
+  hillshadeHighlight: 45, // 0–255; grey added on fully lit slopes
+  hillshadeDetail: 1.5, // device px per hillshade cell to aim for; higher shows coarser, smoother relief
+  // Zoomed far in, the shading fades to flat ground, by map scale in metres per CSS px:
+  hillshadeFadeFrom: 30, // fully shown at this scale and further out
+  hillshadeFadeTo: 6,  // gone at this scale and further in
+
+  // Outlines and labels
+  countyLine: "rgb(255 255 255 / 45%)",
+  countyLineWidth: 1.5, // CSS px
+  cityLine: "rgb(255 255 255 / 22%)",
+  cityLineWidth: 1, // CSS px
+  cityLabelColor: "#d0d0d0",
+  cityLabelMinWidth: 70, // CSS px; a city is labelled once its largest part is this wide on screen
 
   // Glow (as in the 311 apps): the points blurred at two sizes and screened back over them
   glowNear: 0.45, // 0–2; strength of the tight glow (a quarter of the map's resolution)
