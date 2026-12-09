@@ -16,6 +16,7 @@ export const COPY = {
     year: "Year Built",
     units: "Number of Units",
     sqft: "Square Footage",
+    ppsf: "Value/ Sq Ft",
   },
 
   useMenu: {
@@ -63,6 +64,8 @@ export const COPY = {
     colors: "{variable} colors",
     reverse: "Invert",
     rampGroups: { sequential: "Sequential", diverging: "Diverging" },
+    cityOutlines: "Municipality outlines",
+    cityLabels: "Municipality labels",
     reset: "Reset to defaults",
   },
 
@@ -72,7 +75,11 @@ export const COPY = {
     unknown: "—", // shown for a value of 0 (unknown)
   },
 
-  // Right of the headline, after the number of parcels the map shows (after the filters)
+  // The stats panel, top right of the map: the number of parcels shown (after the filters),
+  // then each variable's mean over them
+  stats: {
+    mean: "Mean",
+  },
   count: {
     one: "plot",
     other: "plots",

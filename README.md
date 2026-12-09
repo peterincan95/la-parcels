@@ -9,7 +9,11 @@ Vite, React and TypeScript, a hand-written WebGL2 point renderer, static binary 
 
 ## Data
 
-Source: the LA County Assessor parcel data roll (2026), a 1.1 GB CSV in `Data/` (not in git).
+Sources, all in `Data/` (not in git):
+
+- The LA County Assessor parcel data roll (2026), a 1.1 GB CSV.
+- `LACountyBoundary.geojson` and `IncorporatedPlaces/` (Census incorporated places, a shapefile), both in Web Mercator. `CDP/` (unincorporated census places) isn't used yet.
+- `DEM_Mosaic.tif`: a 1 arc-second (about 30 m) elevation mosaic in longitude/latitude, 119°W–117°W and 33°N–35°N.
 
 ```powershell
 python scripts/prep_data.py
@@ -23,6 +27,13 @@ The script's docstring lists the columns. Notes on the source:
 - Use code is the four `Use Code 1st–4th Digit` description fields, as four linked menu columns. A blank level shows as `COPY.useMenu.blank`, unless nothing below it has a name.
 - Values of 0 are hidden for each variable (unknown year, vacant land, no units).
 - Square footage under 75 ft² (238 parcels) and land value under $1,000 (17,232 parcels) are treated as unknown (0): those values are data errors. The cut-offs are `MIN_SQFT` and `MIN_LAND` in the prep script.
+- Total Value per Sq Ft isn't in the file: the app works it out on load (total value ÷ square footage, whole dollars), where both are known.
+
+```powershell
+python scripts/prep_map.py
+```
+
+then writes the backdrop into `public/data`: `map.json` (county and city outlines and label points, about 140 kB), three hillshades and a county mask. The DEM is already in the map's equirectangular grid, so it's cropped rather than warped, and shaded with each row's true cell width. The hillshades come from the DEM averaged over 8 × 8, 3 × 3 and 1 × 1 cells (about 240 m, 90 m and 30 m), so zoomed out the relief is generalized rather than noisy; the map blends between them by zoom (`CONFIG.hillshadeDetail`). The DEM stops at 33°N, so San Clemente Island has an outline but no hillshade.
 
 ## Run
 
@@ -36,7 +47,10 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 ## Map
 
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
-- Points are depth-tested on their value, so where points overlap the highest value is drawn on top.
+- Points are drawn in order of value, lowest first, so where they overlap the highest value is on top.
+- Under the points, a hillshade clipped to the county (greys in `CONFIG.hillshade*`); over them, the county outline, city outlines and city names. The settings panel can turn city outlines and names off.
+- Picking a city flies the map to its parcels. Clearing the pick leaves the view where it is.
+- The stats panel (top right) shows how many parcels the map shows and each variable's mean over them, leaving out unknowns. On phones it shows only the count.
 - The filter's histogram covers the picked parcels' values above 0, on the variable's scale. Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
 
 ## Hosting

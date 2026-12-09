@@ -1,6 +1,6 @@
 /**
- * What a visitor changes in the settings panel: point size and opacity, and each
- * variable's colour ramp. Kept apart from CONFIG (the app's defaults, which the dev
+ * What a visitor changes in the settings panel: point size and opacity, city outlines
+ * and labels, and each variable's colour ramp. Kept apart from CONFIG (the app's defaults, which the dev
  * editor writes), and remembered in this browser. Anything not set uses CONFIG.
  */
 import { COLORMAPS } from "./colormaps.js";
@@ -14,6 +14,9 @@ export interface RampChoice {
 export interface UserSettings {
   pointSize?: number;
   pointOpacity?: number;
+  /** Both on unless turned off. */
+  cityOutlines?: boolean;
+  cityLabels?: boolean;
   ramps: Partial<Record<VariableKey, RampChoice>>;
 }
 

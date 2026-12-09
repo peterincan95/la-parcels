@@ -1,7 +1,7 @@
-/** Loads public/data (written by scripts/prep_data.py). */
+/** Loads public/data (written by scripts/prep_data.py and scripts/prep_map.py). */
 
-export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft";
-export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft"];
+export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "ppsf";
+export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "ppsf"];
 
 interface Column {
   name: string;
@@ -33,7 +33,49 @@ export interface Parcels {
   city: Uint8Array;
 }
 
+/** map.json: outlines and labels in the parcels' 0–65535 grid (y up), and the hillshade's layout. */
+export interface MapData {
+  /** Rings as flat [x, y, x, y, …] lists. */
+  county: number[][];
+  /** Largest first. */
+  cities: { name: string; rings: number[][]; label: [number, number]; width: number }[];
+  hillshade: HillshadeInfo;
+}
+
+export interface HillshadeInfo {
+  /** x0, y0, x1, y1 as shares of the parcels' bounds (y up). */
+  extent: number[];
+  /** The hillshade's value on flat ground, 0–255. */
+  flat: number;
+  levels: { file: string; factor: number; width: number; height: number }[];
+  mask: string;
+}
+
 const BASE = import.meta.env.VITE_DATA_URL ?? "data/";
+
+export async function loadMap(): Promise<MapData> {
+  const response = await fetch(`${BASE}map.json`);
+  if (!response.ok) throw new Error(`map.json: ${response.status}`);
+  return response.json();
+}
+
+/** An image from the data folder, with its grey values left as they are. */
+export async function loadImage(file: string) {
+  const response = await fetch(`${BASE}${file}`);
+  if (!response.ok) throw new Error(`${file}: ${response.status}`);
+  return createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+}
+
+/** Total value per ft², rounded to whole dollars; 0 (unknown) unless both are known. */
+function valuePerSqft(total: Uint32Array, sqft: Uint32Array) {
+  const out = new Uint16Array(total.length);
+  for (let i = 0; i < total.length; i++) {
+    const t = total[i]!;
+    const s = sqft[i]!;
+    if (t > 0 && s > 0) out[i] = Math.min(65535, Math.max(1, Math.round(t / s)));
+  }
+  return out;
+}
 
 async function fetchWithProgress(url: string, size: number, onProgress: (share: number) => void) {
   const response = await fetch(url);
@@ -62,6 +104,8 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
     const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[type];
     return new Type(buffer, offset, meta.count);
   };
+  const total = column("total") as Uint32Array;
+  const sqft = column("sqft") as Uint32Array;
   return {
     meta,
     x: column("x") as Uint16Array,
@@ -69,10 +113,11 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
     values: {
       land: column("land") as Uint32Array,
       impr: column("impr") as Uint32Array,
-      total: column("total") as Uint32Array,
+      total,
       year: column("year") as Uint16Array,
       units: column("units") as Uint16Array,
-      sqft: column("sqft") as Uint32Array,
+      sqft,
+      ppsf: valuePerSqft(total, sqft),
     },
     use: column("use") as Uint16Array,
     city: column("city") as Uint8Array,

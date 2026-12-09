@@ -121,6 +121,25 @@ export function Settings({ variable, onChange }: { variable: VariableKey; onChan
             onChange={(v) => apply(() => (USER.pointOpacity = v))}
           />
 
+          <div className="settings-toggles">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={USER.cityOutlines ?? true}
+                onChange={(event) => apply(() => (USER.cityOutlines = event.target.checked))}
+              />
+              {COPY.settings.cityOutlines}
+            </label>
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={USER.cityLabels ?? true}
+                onChange={(event) => apply(() => (USER.cityLabels = event.target.checked))}
+              />
+              {COPY.settings.cityLabels}
+            </label>
+          </div>
+
           <div className="settings-ramps-head">
             <h2>{COPY.settings.colors.replace("{variable}", COPY.variables[variable])}</h2>
             <label className="settings-reverse">

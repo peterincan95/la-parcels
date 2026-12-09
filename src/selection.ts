@@ -66,23 +66,69 @@ export function countWhere(
   return total;
 }
 
-/** How many parcels the map shows: picked use and city, a value above 0, and within range. */
-export function countShown(
+export interface Summary {
+  /** Parcels the map shows: picked use and city, a value above 0, and within range. */
+  count: number;
+  /** Each variable's mean over those parcels, leaving out its unknowns (0). NaN if none. */
+  means: Record<VariableKey, number>;
+}
+
+/** The count and means for the stats panel, in one pass over the parcels. */
+export function summarize(
   parcels: Parcels,
   variable: VariableKey,
   mask: Uint8Array,
   city: number,
-  range: [number, number],
-) {
-  const value = parcels.values[variable];
+  range: [number, number] | null,
+): Summary {
+  const shown = parcels.values[variable];
   const { use, city: cityOf } = parcels;
-  const [lo, hi] = range;
-  let total = 0;
-  for (let i = 0; i < value.length; i++) {
-    const v = value[i]!;
-    if (v > 0 && v >= lo && v <= hi && mask[use[i]!] && (city === ALL_CITIES || cityOf[i] === city)) total++;
+  const [lo, hi] = range ?? [0, Infinity];
+  const columns = VARIABLES.map((key) => parcels.values[key]);
+  const sums = new Float64Array(VARIABLES.length);
+  const counts = new Uint32Array(VARIABLES.length);
+  let count = 0;
+  for (let i = 0; i < shown.length; i++) {
+    const v = shown[i]!;
+    if (v <= 0 || v < lo || v > hi || !mask[use[i]!] || (city !== ALL_CITIES && cityOf[i] !== city)) continue;
+    count++;
+    for (let k = 0; k < columns.length; k++) {
+      const value = columns[k]![i]!;
+      if (value > 0) {
+        sums[k]! += value;
+        counts[k]! += 1;
+      }
+    }
   }
-  return total;
+  const means = {} as Record<VariableKey, number>;
+  VARIABLES.forEach((key, k) => (means[key] = counts[k] ? sums[k]! / counts[k]! : NaN));
+  return { count, means };
+}
+
+/** A mean for the stats panel: exact like the tooltip, with units to one decimal. */
+export function formatMean(variable: VariableKey, value: number) {
+  if (Number.isNaN(value)) return "–";
+  if (variable === "units") return value.toFixed(1);
+  return formatExact(variable, Math.round(value));
+}
+
+/**
+ * The area a city's parcels cover, as shares of the data [x0, y0, x1, y1], trimmed of
+ * the outermost 0.2% at each side so a stray parcel doesn't widen it.
+ */
+export function cityExtent(parcels: Parcels, city: number): [number, number, number, number] | null {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < parcels.city.length; i++) {
+    if (parcels.city[i] !== city) continue;
+    xs.push(parcels.x[i]!);
+    ys.push(parcels.y[i]!);
+  }
+  if (!xs.length) return null;
+  const sortedX = Uint16Array.from(xs).sort();
+  const sortedY = Uint16Array.from(ys).sort();
+  const at = (sorted: Uint16Array, q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]! / 65535;
+  return [at(sortedX, 0.002), at(sortedY, 0.002), at(sortedX, 0.998), at(sortedY, 0.998)];
 }
 
 export interface Histogram {
@@ -142,10 +188,11 @@ export function formatValue(variable: VariableKey, value: number) {
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
-/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², 1955, 12. */
+/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², $612/ft², 1955, 12. */
 export function formatExact(variable: VariableKey, value: number) {
   if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
   if (variable === "sqft") return `${plain.format(value)} ft²`;
+  if (variable === "ppsf") return `${money.format(value)}/ft²`;
   if (variable === "year") return String(value);
   return plain.format(value);
 }

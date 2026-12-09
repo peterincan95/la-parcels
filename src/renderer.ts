@@ -2,10 +2,12 @@
  * WebGL2 point map. Each parcel is a translucent point coloured by the chosen
  * variable. Points are drawn in order of value, lowest first, so the highest
  * values sit on top wherever points overlap, and overlapping points blend.
+ * Under them is a hillshade clipped to the county, blended between three
+ * resolutions as the map zooms.
  */
 import { CONFIG } from "./config.js";
 import { COLORMAPS } from "./colormaps.js";
-import { VARIABLES, type Parcels, type VariableKey } from "./data";
+import { VARIABLES, type HillshadeInfo, type Parcels, type VariableKey } from "./data";
 import type { Scale } from "./selection";
 import { USER } from "./userSettings";
 
@@ -109,6 +111,8 @@ void main() {
   color = sum;
 }`;
 
+// The points (premultiplied over transparent) go over the ground: the background,
+// and inside the county the hillshade. Then the glow is screened over both.
 const COMPOSITE_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -118,13 +122,43 @@ uniform sampler2D u_far;
 uniform float u_nearGlow;
 uniform float u_farGlow;
 uniform vec3 u_background;
+// Hillshade: 3 levels, coarse to fine, with weights that sum to 1, and the county mask.
+uniform sampler2D u_hill0;
+uniform sampler2D u_hill1;
+uniform sampler2D u_hill2;
+uniform sampler2D u_mask;
+uniform vec3 u_hillWeights;
+uniform bool u_hasHill;
+uniform vec4 u_hillExtent;  // x0, y0, x1, y1 as shares of the data
+uniform vec2 u_center;
+uniform vec2 u_scale;
+uniform float u_flat;       // the hillshade's value on flat ground, 0–1
+uniform float u_ground;     // grey of flat ground, 0–1
+uniform float u_shadow;     // 0–1: how far the darkest slopes go towards black
+uniform float u_highlight;  // grey added on fully lit slopes, 0–1
+uniform float u_hillOpacity; // 0–1: the hillshade over the background
+uniform float u_relief;     // 0–1: how much of the shading shows; zoomed far in it fades to flat ground
 out vec4 color;
 float noise(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
-  // Glow is light the points add over the background, so the background itself doesn't glow.
-  vec3 scene = texture(u_scene, v_uv).rgb;
-  vec3 near = clamp((texture(u_near, v_uv).rgb - u_background) * u_nearGlow, 0.0, 1.0);
-  vec3 far = clamp((texture(u_far, v_uv).rgb - u_background) * u_farGlow, 0.0, 1.0);
+  vec3 ground = u_background;
+  if (u_hasHill) {
+    vec2 share = u_center + (v_uv * 2.0 - 1.0) / u_scale;
+    vec2 uv = (share - u_hillExtent.xy) / (u_hillExtent.zw - u_hillExtent.xy);
+    uv.y = 1.0 - uv.y;  // image rows run north to south
+    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+      float h = u_hillWeights.x * texture(u_hill0, uv).r
+        + u_hillWeights.y * texture(u_hill1, uv).r
+        + u_hillWeights.z * texture(u_hill2, uv).r;
+      float d = (h - u_flat) * u_relief;
+      float grey = d < 0.0 ? u_ground + d / u_flat * u_ground * u_shadow : u_ground + d / (1.0 - u_flat) * u_highlight;
+      ground = mix(u_background, vec3(grey), texture(u_mask, uv).r * u_hillOpacity);
+    }
+  }
+  vec4 points = texture(u_scene, v_uv);
+  vec3 scene = points.rgb + ground * (1.0 - points.a);
+  vec3 near = clamp(texture(u_near, v_uv).rgb * u_nearGlow, 0.0, 1.0);
+  vec3 far = clamp(texture(u_far, v_uv).rgb * u_farGlow, 0.0, 1.0);
   vec3 rgb = 1.0 - (1.0 - scene) * (1.0 - near) * (1.0 - far);
   rgb += (noise(gl_FragCoord.xy) - 0.5) / 255.0;
   color = vec4(rgb, 1.0);
@@ -207,6 +241,10 @@ export class Renderer {
   private useMask: Uint8Array | null = null;
   private frame = 0;
   private dataAspect: number;
+  private hillInfo: HillshadeInfo | null = null;
+  /** Each hillshade level's texture, coarse to fine as hillInfo lists them, once loaded. */
+  private hillTextures: (WebGLTexture | null)[] = [];
+  private maskTexture: WebGLTexture | null = null;
   /** How much of the map's width and height the county covers at the home view. */
   fill: [number, number] = [1, 1];
   camera: Camera = { zoom: 1, x: 0.5, y: 0.5 };
@@ -233,7 +271,11 @@ export class Renderer {
     };
     this.downsample = pass(DOWNSAMPLE_FRAGMENT, ["u_source", "u_texel"]);
     this.blur = pass(BLUR_FRAGMENT, ["u_source", "u_step"]);
-    this.composite = pass(COMPOSITE_FRAGMENT, ["u_scene", "u_near", "u_far", "u_nearGlow", "u_farGlow", "u_background"]);
+    this.composite = pass(COMPOSITE_FRAGMENT, [
+      "u_scene", "u_near", "u_far", "u_nearGlow", "u_farGlow", "u_background",
+      "u_hill0", "u_hill1", "u_hill2", "u_mask", "u_hillWeights", "u_hasHill", "u_hillExtent",
+      "u_center", "u_scale", "u_flat", "u_ground", "u_shadow", "u_highlight", "u_relief", "u_hillOpacity",
+    ]);
     this.emptyVao = gl.createVertexArray()!;
     this.pointsVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.pointsVao);
@@ -284,6 +326,90 @@ export class Renderer {
     gl.enable(gl.BLEND);
     // Colour blends over what's below; the canvas stays opaque.
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /**
+   * Loads the hillshade levels (coarsest first, so relief shows early) and the county
+   * mask. A level larger than the GPU's texture limit is skipped.
+   */
+  setHillshade(info: HillshadeInfo, load: (file: string) => Promise<ImageBitmap>) {
+    const { gl } = this;
+    this.hillInfo = info;
+    // Coarse to fine: the largest averaging factor first.
+    info.levels.sort((a, b) => b.factor - a.factor);
+    this.hillTextures = info.levels.map(() => null);
+    const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const upload = (image: ImageBitmap, mipmaps: boolean) => {
+      const texture = gl.createTexture()!;
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, image);
+      if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      image.close();
+      return texture;
+    };
+    void (async () => {
+      try {
+        this.maskTexture = upload(await load(info.mask), false);
+        for (const [i, level] of info.levels.entries()) {
+          if (level.width > maxSize || level.height > maxSize) continue;
+          this.hillTextures[i] = upload(await load(level.file), true);
+          this.requestRender();
+        }
+      } catch (error) {
+        console.error("Hillshade:", error);
+      }
+    })();
+  }
+
+  /**
+   * How much of each hillshade level to show: the level whose cells come closest to
+   * CONFIG.hillshadeDetail screen pixels, blended with its neighbour in between.
+   */
+  private hillWeights(): [number, number, number] | null {
+    const info = this.hillInfo;
+    if (!info || !this.maskTexture) return null;
+    const loaded = info.levels.map((level, i) => ({ ...level, i })).filter(({ i }) => this.hillTextures[i]);
+    if (!loaded.length) return null;
+    const extentPixels = this.canvas.height * this.fill[1] * this.camera.zoom * (info.extent[3]! - info.extent[1]!);
+    // The averaging factor whose cells would be hillshadeDetail device pixels across.
+    const finest = info.levels[info.levels.length - 1]!;
+    const pixelsPerFinestCell = extentPixels / finest.height;
+    const wanted = Math.log((finest.factor * CONFIG.hillshadeDetail * (window.devicePixelRatio || 1)) / pixelsPerFinestCell);
+    const weights: [number, number, number] = [0, 0, 0];
+    const logs = loaded.map(({ factor }) => Math.log(factor));
+    if (wanted >= logs[0]!) weights[loaded[0]!.i] = 1;
+    else if (wanted <= logs[logs.length - 1]!) weights[loaded[loaded.length - 1]!.i] = 1;
+    else {
+      for (let k = 0; k < loaded.length - 1; k++) {
+        if (wanted <= logs[k]! && wanted >= logs[k + 1]!) {
+          const t = (logs[k]! - wanted) / (logs[k]! - logs[k + 1]!);
+          weights[loaded[k]!.i] = 1 - t;
+          weights[loaded[k + 1]!.i] = t;
+        }
+      }
+    }
+    return weights;
+  }
+
+  /**
+   * How much of the hillshade's shading to show, by map scale: all of it at
+   * CONFIG.hillshadeFadeFrom metres per CSS pixel or more, none at hillshadeFadeTo or
+   * less, fading evenly in scale between.
+   */
+  private reliefShown() {
+    const [, lat0, , lat1] = this.parcels.meta.bounds;
+    const cssHeight = this.canvas.height / (window.devicePixelRatio || 1);
+    const metresPerPixel = ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
+    const from = CONFIG.hillshadeFadeFrom;
+    const to = CONFIG.hillshadeFadeTo;
+    if (from <= to) return metresPerPixel > to ? 1 : 0;
+    const t = Math.log(metresPerPixel / to) / Math.log(from / to);
+    return Math.min(1, Math.max(0, t));
   }
 
   /** Parcel indices sorted by the variable's value, lowest first, as an element buffer. */
@@ -399,7 +525,8 @@ export class Renderer {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(CONFIG.background.slice(i, i + 2), 16) / 255);
     gl.bindFramebuffer(gl.FRAMEBUFFER, targets.scene.framebuffer);
     gl.viewport(0, 0, targets.scene.width, targets.scene.height);
-    gl.clearColor(r!, g!, b!, 1);
+    // Transparent, so the composite can put the points over the hillshade.
+    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (state) this.drawPoints(state, camera);
     this.drawGlow(targets, [r!, g!, b!]);
@@ -496,6 +623,30 @@ export class Renderer {
     gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear : 0);
     gl.uniform1f(composite.uniforms.u_farGlow!, glowing ? CONFIG.glowFar : 0);
     gl.uniform3f(composite.uniforms.u_background!, background[0]!, background[1]!, background[2]!);
+    const weights = this.hillWeights();
+    gl.uniform1i(composite.uniforms.u_hasHill!, weights ? 1 : 0);
+    if (weights && this.hillInfo) {
+      const units = [3, 6, 7];
+      this.hillTextures.forEach((texture, i) => {
+        gl.activeTexture(gl.TEXTURE0 + units[i]!);
+        // An unloaded level has no weight; any texture fills its slot.
+        gl.bindTexture(gl.TEXTURE_2D, texture ?? this.maskTexture);
+        gl.uniform1i(composite.uniforms[`u_hill${i}`]!, units[i]!);
+      });
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D, this.maskTexture);
+      gl.uniform1i(composite.uniforms.u_mask!, 8);
+      gl.uniform3f(composite.uniforms.u_hillWeights!, ...weights);
+      gl.uniform4f(composite.uniforms.u_hillExtent!, ...(this.hillInfo.extent as [number, number, number, number]));
+      gl.uniform2f(composite.uniforms.u_center!, this.camera.x, this.camera.y);
+      gl.uniform2f(composite.uniforms.u_scale!, 2 * this.fill[0] * this.camera.zoom, 2 * this.fill[1] * this.camera.zoom);
+      gl.uniform1f(composite.uniforms.u_flat!, this.hillInfo.flat / 255);
+      gl.uniform1f(composite.uniforms.u_ground!, CONFIG.hillshadeGround / 255);
+      gl.uniform1f(composite.uniforms.u_shadow!, CONFIG.hillshadeShadow);
+      gl.uniform1f(composite.uniforms.u_highlight!, CONFIG.hillshadeHighlight / 255);
+      gl.uniform1f(composite.uniforms.u_relief!, this.reliefShown());
+      gl.uniform1f(composite.uniforms.u_hillOpacity!, CONFIG.hillshadeOpacity);
+    }
     run(null);
     gl.activeTexture(gl.TEXTURE0);
   }
