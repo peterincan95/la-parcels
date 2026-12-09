@@ -491,6 +491,10 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
           <span className="tooltip-value" />
         </div>
         <Legend variable={variable} key={version} />
+        <footer className="credits">
+          <p className="credits-byline">{COPY.credits.byline}</p>
+          <p className="credits-data">{COPY.credits.data}</p>
+        </footer>
       </div>
 
       {isFilterOpen && (
