@@ -12,6 +12,7 @@ Vite, React and TypeScript, a hand-written WebGL2 point renderer, static binary 
 Sources, all in `Data/` (not in git):
 
 - The LA County Assessor parcel data roll (2026), a 1.1 GB CSV.
+- `LACounty_Parcels.gdb`: the county's lot polygons (State Plane zone 5, US feet). Only its one table, `a00000071.gdbtable`, is there, without the geodatabase's catalog, so it's read directly with `pyogrio` (`pip install pyogrio`).
 - `LACountyBoundary.geojson` and `IncorporatedPlaces/` (Census incorporated places, a shapefile), both in Web Mercator. `CDP/` (unincorporated census places) isn't used yet.
 - `Roads/Roads_Clipped.shp`: OpenStreetMap roads (Geofabrik's roads layer), clipped to the county.
 - `DEM_Mosaic.tif`: a 1 arc-second (about 30 m) elevation mosaic in longitude/latitude, 119°W–117°W and 33°N–35°N.
@@ -28,7 +29,9 @@ The script's docstring lists the columns. Notes on the source:
 - Use code is the four `Use Code 1st–4th Digit` description fields, as four linked menu columns. A blank level shows as `COPY.useMenu.blank`, unless nothing below it has a name.
 - Values of 0 are hidden for each variable (unknown year, vacant land, no units).
 - Square footage under 75 ft² (238 parcels) and land value under $1,000 (17,232 parcels) are treated as unknown (0): those values are data errors. The cut-offs are `MIN_SQFT` and `MIN_LAND` in the prep script.
-- Total Value per Sq Ft isn't in the file: the app works it out on load (total value ÷ square footage, whole dollars), where both are known.
+- Lot Size is the lot polygon's area (`Shape_Area`), joined on AIN: 2,413,597 parcels (99.8%) have one. Polygons under 100 ft² are slivers and count as unknown.
+- Land Value per Lot Sq Ft is land value ÷ lot size, to 3 significant figures (a float column, since big rural lots go for cents a square foot). About 358k parcels, mostly condo units, share one stacked polygon per complex; for them it's the complex's combined land value over its lot, and Lot Size is the complex's lot.
+- Total Value per Sq Ft isn't in the file: the app works it out on load (total value ÷ square footage, whole dollars), where both are known. Square Footage is the building's area.
 - Type isn't in the file either: `src/typeClasses.ts` sorts each use code's first two levels into 15 classes on load (after `Mockups/ZoneClasses.png`, with Industrial split in three). Manufacturing takes light and heavy manufacturing, food and mineral processing; Warehousing takes warehousing and open storage; the rest, mostly parcels coded only as Industrial, go to Industrial - Other. Store takes Store and Store Combination, Office Building takes Office Building and Professional Building, 2–5 Units takes two to four units, and a missing use code has no class.
 
 ```powershell
