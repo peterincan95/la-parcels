@@ -111,6 +111,12 @@ export const COPY = {
     other: "plots",
   },
 
+  // Bottom right of the map
+  credits: {
+    byline: "Peter Atwood, 2026",
+    data: "Data: LA County Assessor, U.S. Census Bureau, USGS 3DEP",
+  },
+
   map: "Map of LA County parcels, each colored by the selected variable",
   legend: "Color key",
   loading: "Loading parcels… {percent}%",

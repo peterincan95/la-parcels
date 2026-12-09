@@ -1026,7 +1026,40 @@ body,
 
 /* Phones */
 
+/* Byline and data credits, in the map's free bottom-right corner */
+.credits {
+  position: absolute;
+  right: 24px;
+  bottom: 20px;
+  text-align: right;
+  text-shadow: 0 0 4px rgb(0 0 0 / 90%);
+  pointer-events: none;
+}
+
+.credits p {
+  margin: 0;
+}
+
+.credits-byline {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.credits-data {
+  margin-top: 2px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
 @media (max-width: 760px) {
+  /* The legend can span the bottom on phones, so the credits take a strip under it. */
+  .credits {
+    right: 12px;
+    bottom: 8px;
+    left: 12px;
+    text-align: left;
+  }
+
   /* On phones the stats panel keeps to the count, so it doesn't cover the map. */
   .stats-panel {
     right: 16px;
@@ -1053,7 +1086,7 @@ body,
   }
 
   .legend {
-    bottom: 12px;
+    bottom: 50px;
     left: 12px;
     width: min(260px, calc(100vw - 24px));
   }
