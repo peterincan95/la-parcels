@@ -418,6 +418,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       const fields: Record<string, unknown> = {
         "CONFIG.pointSize": { min: 0.2, max: 6, step: 0.1, unit: "px" },
         "CONFIG.pointGrowth": { min: 0, max: 1, step: 0.05 },
+        "CONFIG.pointStacking": { type: "select", options: ["average", "random", "highest"].map((value) => ({ value, label: value })) },
         "CONFIG.pointOpacity": { min: 0.05, max: 1, step: 0.05 },
         "CONFIG.glowNear": { min: 0, max: 2, step: 0.05 },
         "CONFIG.glowFar": { min: 0, max: 2, step: 0.05 },
