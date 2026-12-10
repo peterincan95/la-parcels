@@ -248,7 +248,8 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     };
     const update = () => {
       const state = r.state;
-      const isBusy = element.classList.contains("panning") || document.body.dataset.devEditorMode;
+      const isMoving = element.classList.contains("panning") || element.classList.contains("drifting");
+      const isBusy = isMoving || document.body.dataset.devEditorMode;
       if (!pointer || !state || isBusy) return hide();
       const picked = pick(pointer.x, pointer.y);
       // The clicked parcel's popup already shows its value.
@@ -341,7 +342,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       redrawOverlay();
       update();
       place();
-    });
+    }, () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : CONFIG.panMomentum));
     panZoom.current = camera;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect;
@@ -422,6 +423,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.roundPointsFrom": { min: 1, max: 20, step: 0.5, unit: "px" },
         "CONFIG.mapFill": { min: 0.5, max: 1, step: 0.01 },
         "CONFIG.maxZoom": { min: 10, max: 2000, step: 10 },
+        "CONFIG.panMomentum": { min: 0, max: 500, step: 10, unit: "ms" },
         "CONFIG.lotsLoadFrom": { min: 0.5, max: 5, step: 0.1, unit: "m/px" },
         "CONFIG.lotsFadeFrom": { min: 0.5, max: 5, step: 0.1, unit: "m/px" },
         "CONFIG.lotsFadeTo": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },

@@ -144,6 +144,7 @@ export const CONFIG = {
   background: "#000000",
   mapFill: 0.94, // share of the map's width or height the county fills at the home view
   maxZoom: 1000,
+  panMomentum: 120, // ms; how long the map glides on after a drag (0 for none). Off for visitors who prefer reduced motion
 
   // Tooltip
   tooltipMinZoom: 12, // zoom (1 = whole county) from which hovering shows a parcel's value
