@@ -65,7 +65,7 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 
 - Type is coloured per class instead (`CONFIG.variables.type.colors`), with a classed legend; it has no filter, mean or ramp choice, so those are greyed out or left out while it's shown.
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
-- Points are drawn in order of value, lowest first, so where they overlap the highest value is on top.
+- Where points overlap, `CONFIG.pointStacking` picks what shows. `average` (the default) gives each pixel the colour at its points' average place on the ramp, so on a log scale it's a geometric mean, and colours stay true to the legend. `random` puts a random point on top, in an order that stays fixed. `highest` puts the highest value on top, which makes dense areas look higher than they are. Type's classes have no average, so it uses `random` instead, as does a device without float render targets.
 - Zoomed in, points fade into lot polygons between 3 and 2 metres per CSS px (`CONFIG.lots*`, `lot*`). Tiles start loading at 4, in a web worker (`src/lotWorker.ts`), and up to 80 are kept (`src/lots.ts`); a parcel stays a point until its tile is in, and everything stays points if the lots can't load. Tiles hold only shapes: colours come from the values already loaded, so changing the variable, menus or filter downloads nothing. `src/lotLayer.ts` draws them, with a thin gap cut along each edge.
 - A lot shared by several parcels takes the highest value the map shows among them. Clicking it opens that parcel, with arrows to step through the rest.
 - Road lines fade out as lots come in, since the gaps between lots show the streets; their names stay.

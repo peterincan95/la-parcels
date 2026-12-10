@@ -1,6 +1,8 @@
 /**
  * WebGL2 point map. Each parcel is a translucent point coloured by the chosen
- * variable. Points are drawn in order of value, lowest first, so the highest
+ * variable. Where points overlap, CONFIG.pointStacking picks what shows: the average of
+ * their places on the ramp, a random one on top, or the highest. For the last, points are
+ * drawn in order of value, lowest first, so the highest
  * values sit on top wherever points overlap, and overlapping points blend.
  * Zoomed in, the points fade into the parcels' lot polygons (lots.ts, lotLayer.ts).
  * Under them is a hillshade clipped to the county, blended between three
@@ -27,9 +29,15 @@ const NEAR_MARGIN = 0.25;
 /** How long a lot tile takes to fade in once it arrives. */
 const TILE_FADE_MS = 250;
 
-/** The points near the view, in three runs of one index buffer, each lowest value first. */
+type Stacking = "average" | "random" | "highest";
+
+/** A fixed, scattered number for a parcel, so a random order stays the same from frame to frame. */
+const scatter = (i: number) => Math.imul(i ^ (i >>> 11), 2654435761) >>> 2;
+
+/** The points near the view, in three runs of one index buffer, each in drawing order. */
 interface NearPoints {
   state: MapState;
+  stacking: Stacking;
   box: Box;
   lotsVersion: number;
   /** Parcels whose lots are on the map, parcels whose lots aren't yet, and parcels with no lot. */
@@ -89,11 +97,26 @@ in float v_t;
 uniform sampler2D u_colors;
 uniform bool u_round;
 uniform float u_opacity;
+uniform bool u_average;
 out vec4 color;
 
 void main() {
   if (u_round && length(gl_PointCoord - 0.5) > 0.5) discard;
-  color = vec4(texture(u_colors, vec2(v_t, 0.5)).rgb, u_opacity);
+  // To average, the ramp place (weighted by opacity) and the weights add up, pixel by pixel.
+  color = u_average ? vec4(v_t * u_opacity, u_opacity, 0.0, u_opacity) : vec4(texture(u_colors, vec2(v_t, 0.5)).rgb, u_opacity);
+}`;
+
+// Turns those sums into colour: the ramp at the average place, as solid as the points
+// together would be. Averaging places rather than colours keeps to the legend's colours.
+const AVERAGE_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_sums;
+uniform sampler2D u_colors;
+out vec4 color;
+void main() {
+  vec4 sums = texelFetch(u_sums, ivec2(gl_FragCoord.xy), 0);
+  color = sums.g > 0.0 ? vec4(texture(u_colors, vec2(sums.r / sums.g, 0.5)).rgb, 1.0) * sums.a : vec4(0.0);
 }`;
 
 // Glow (from the 311 apps): the points are blurred at two sizes, a quarter and a
@@ -317,12 +340,16 @@ export class Renderer {
   private blur: Pass;
   private composite: Pass;
   private targets: Record<"scene" | "nearA" | "nearB" | "farA" | "farB" | "roads", Target> | null = null;
+  private average: Pass;
+  /** Where averaged points add up; needs float targets, which nearly every WebGL2 device has. */
+  private sums: Target | null = null;
+  private hasFloatTargets: boolean;
   private roadProgram: Pass;
   private roadLines: RoadLines | null = null;
   private uniforms = new Map<string, WebGLUniformLocation | null>();
   private valueBuffers = {} as Record<VariableKey, WebGLBuffer>;
   /** Each variable's draw order (parcel indices, lowest value first), made when first needed. */
-  private orderBuffers: Partial<Record<VariableKey, WebGLBuffer>> = {};
+  private orderBuffers: Partial<Record<VariableKey | "random", WebGLBuffer>> = {};
   private isPreparing = false;
   private colorTexture: WebGLTexture;
   private useTexture: WebGLTexture;
@@ -358,6 +385,8 @@ export class Renderer {
     this.program = program;
     gl.useProgram(program);
     const pass = (fragment: string, names: string[]) => createPass(gl, FULLSCREEN_VERTEX, fragment, names);
+    this.hasFloatTargets = gl.getExtension("EXT_color_buffer_float") !== null;
+    this.average = pass(AVERAGE_FRAGMENT, ["u_sums", "u_colors"]);
     this.downsample = pass(DOWNSAMPLE_FRAGMENT, ["u_source", "u_texel"]);
     this.blur = pass(BLUR_FRAGMENT, ["u_source", "u_step"]);
     this.composite = pass(COMPOSITE_FRAGMENT, [
@@ -619,12 +648,18 @@ export class Renderer {
     gl.bindVertexArray(this.pointsVao);
   }
 
-  /** Parcel indices sorted by the variable's value, lowest first, as an element buffer. */
-  private orderBuffer(variable: VariableKey) {
+  /** How overlapping points show. Classes have no average, so there it's a random one. */
+  private stacking(variable: VariableKey): Stacking {
+    const wanted = CONFIG.pointStacking as Stacking;
+    return wanted === "average" && (isClassed(variable) || !this.hasFloatTargets) ? "random" : wanted;
+  }
+
+  /** Every parcel index in drawing order, as an element buffer: scattered, or by value, lowest first. */
+  private orderBuffer(variable: VariableKey | "random") {
     const existing = this.orderBuffers[variable];
     if (existing) return existing;
-    const values = this.parcels.values[variable];
-    const n = values.length;
+    const n = this.parcels.meta.count;
+    const values = variable === "random" ? Uint32Array.from({ length: n }, (_, i) => scatter(i)) : this.parcels.values[variable];
     // value × 2^22 + index stays an exact integer in a double (values < 2^31, n < 2^22),
     // so one numeric sort orders by value and keeps the index.
     const keys = new Float64Array(n);
@@ -668,12 +703,17 @@ export class Renderer {
       gl.deleteFramebuffer(t.framebuffer);
       gl.deleteTexture(t.texture);
     }
-    const target = (divisor: number): Target => {
+    if (this.sums) {
+      gl.deleteFramebuffer(this.sums.framebuffer);
+      gl.deleteTexture(this.sums.texture);
+      this.sums = null;
+    }
+    const target = (divisor: number, format: number = gl.RGBA8): Target => {
       const width = Math.max(1, Math.ceil(this.canvas.width / divisor));
       const height = Math.max(1, Math.ceil(this.canvas.height / divisor));
       const texture = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -686,6 +726,7 @@ export class Renderer {
     this.targets = {
       scene: target(1), nearA: target(4), nearB: target(4), farA: target(16), farB: target(16), roads: target(1),
     };
+    if (this.hasFloatTargets) this.sums = target(1, gl.RGBA16F);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -719,11 +760,12 @@ export class Renderer {
 
   /** Sorts the other variables' draw orders in idle moments, so switching later is instant. */
   private prepareOrders() {
-    const next = VARIABLES.find((key) => !this.orderBuffers[key]);
-    if (!next) return;
-    void this.picker; // so the first zoom in doesn't wait for it
     const idle = window.requestIdleCallback ?? ((fn: () => void) => setTimeout(fn, 200));
     idle(() => {
+      void this.picker; // so the first zoom in doesn't wait for it
+      // Only highest-on-top needs an order per variable.
+      const next = CONFIG.pointStacking === "highest" ? VARIABLES.find((key) => !this.orderBuffers[key]) : "random";
+      if (!next || this.orderBuffers[next]) return;
       this.orderBuffer(next);
       this.prepareOrders();
     });
@@ -754,7 +796,9 @@ export class Renderer {
     const metresPerPixel = this.metresPerPixel();
     if (metresPerPixel > NEAR_SCALE) {
       this.near = null;
-      return this.drawPoints(state, camera, this.orderBuffer(state.variable), [{ first: 0, count: this.parcels.meta.count, opacity: 1 }]);
+      const stacking = this.stacking(state.variable);
+      const order = stacking === "average" ? null : this.orderBuffer(stacking === "random" ? "random" : state.variable);
+      return this.drawPoints(state, camera, order, [{ first: 0, count: this.parcels.meta.count, opacity: 1 }], scene);
     }
 
     const shown = this.lotsShown();
@@ -776,7 +820,7 @@ export class Renderer {
     this.drawPoints(state, camera, this.nearBuffer, [
       { first: 0, count: covered, opacity: 1 - shown },
       { first: covered, count: waiting, opacity: 1 },
-    ]);
+    ], scene);
     if (lotLayer && shown > 0) {
       const style = variableStyle(state.variable);
       const ratio = window.devicePixelRatio || 1;
@@ -795,7 +839,7 @@ export class Renderer {
       );
     }
     // Parcels with no lot sit on top, so the lots around them can't hide them.
-    if (loose) this.drawPoints(state, camera, this.nearBuffer, [{ first: covered + waiting, count: loose, opacity: 1 }]);
+    if (loose) this.drawPoints(state, camera, this.nearBuffer, [{ first: covered + waiting, count: loose, opacity: 1 }], scene, false);
     gl.bindVertexArray(this.pointsVao);
   }
 
@@ -804,17 +848,19 @@ export class Renderer {
     const { gl, lots, near } = this;
     const view = this.viewBox();
     const lotsVersion = lots?.version ?? 0;
+    const stacking = this.stacking(state.variable);
     if (
-      near && near.state === state && near.lotsVersion === lotsVersion &&
+      near && near.state === state && near.stacking === stacking && near.lotsVersion === lotsVersion &&
       near.box[0] <= view[0] && near.box[1] <= view[1] && near.box[2] >= view[2] && near.box[3] >= view[3] &&
       near.box[2] - near.box[0] < 4 * (view[2] - view[0])
     ) return near;
     const box = this.viewBox(NEAR_MARGIN);
     const found = this.picker.within(box).filter((i) => isShown(this.parcels, state, i));
     const values = this.parcels.values[state.variable];
-    // As in orderBuffer: a number that sorts by value and keeps the parcel's index.
+    // As in orderBuffer: a number that sorts into drawing order and keeps the parcel's index.
     const scale = values instanceof Float32Array ? 1000 : 1;
-    const keys = Float64Array.from(found, (i) => Math.round(values[i]! * scale) * 4194304 + i).sort();
+    const rank = stacking === "highest" ? (i: number) => Math.round(values[i]! * scale) : scatter;
+    const keys = Float64Array.from(found, (i) => rank(i) * 4194304 + i).sort();
     const runs: number[][] = [[], [], []];
     for (const key of keys) {
       const i = key % 4194304;
@@ -824,12 +870,29 @@ export class Renderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.nearBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(runs.flat()), gl.DYNAMIC_DRAW);
     const counts = runs.map((run) => run.length) as [number, number, number];
-    return (this.near = { state, box, lotsVersion, counts });
+    return (this.near = { state, stacking, box, lotsVersion, counts });
   }
 
-  /** Draws runs of an index buffer as points. */
-  private drawPoints(state: MapState, camera: Camera, order: WebGLBuffer, runs: { first: number; count: number; opacity: number }[]) {
+  /**
+   * Draws runs of an index buffer (or of the parcels as they come) as points into the scene.
+   * Averaged points add up in their own target first, and replace what's in the scene.
+   */
+  private drawPoints(
+    state: MapState,
+    camera: Camera,
+    order: WebGLBuffer | null,
+    runs: { first: number; count: number; opacity: number }[],
+    scene: Target,
+    canAverage = true,
+  ) {
     const { gl } = this;
+    const sums = canAverage && this.stacking(state.variable) === "average" ? this.sums : null;
+    if (sums) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sums.framebuffer);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
     gl.useProgram(this.program);
     gl.bindVertexArray(this.pointsVao);
     gl.enable(gl.BLEND);
@@ -864,12 +927,27 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.useTexture);
     gl.uniform1i(this.uniform("u_colors"), 4);
     gl.uniform1i(this.uniform("u_uses"), 5);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order);
+    gl.uniform1i(this.uniform("u_average"), sums ? 1 : 0);
+    if (order) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order);
     for (const { first, count, opacity } of runs) {
       if (!count || opacity <= 0) continue;
       gl.uniform1f(this.uniform("u_opacity"), pointOpacity() * coverage * opacity);
-      gl.drawElements(gl.POINTS, count, gl.UNSIGNED_INT, first * 4);
+      if (order) gl.drawElements(gl.POINTS, count, gl.UNSIGNED_INT, first * 4);
+      else gl.drawArrays(gl.POINTS, first, count);
     }
+    if (!sums) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.BLEND);
+    gl.useProgram(this.average.program);
+    gl.bindVertexArray(this.emptyVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sums.texture);
+    gl.uniform1i(this.average.uniforms.u_sums!, 0);
+    gl.uniform1i(this.average.uniforms.u_colors!, 4);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.BLEND);
+    gl.bindVertexArray(this.pointsVao);
   }
 
   private drawGlow(targets: NonNullable<Renderer["targets"]>, background: number[]) {

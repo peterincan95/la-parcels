@@ -91,7 +91,8 @@ export const CONFIG = {
 
   // Points
   pointSize: 0.5, // CSS px at the home view; under a device pixel, points get fainter instead
-  pointOpacity: 0.55, // 0–1; overlapping points blend, highest values on top
+  pointOpacity: 0.55, // 0–1; each point's own
+  pointStacking: "average", // where points overlap: average, random (one of them on top) or highest
   pointGrowth: 0.6,  // size grows as zoom to this power
   pointSizeMax: 16.5, // CSS px
   roundPointsFrom: 4, // CSS px; smaller points are drawn as squares
