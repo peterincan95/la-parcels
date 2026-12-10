@@ -21,7 +21,7 @@ Sources, all in `Data/` (not in git):
 python scripts/prep_data.py
 ```
 
-writes `public/data/parcels.bin` (column-major, about 85 MB) and `public/data/meta.json`.
+writes `public/data/parcels.bin` (column-major, about 75 MB) and `public/data/meta.json`.
 The script's docstring lists the columns. Notes on the source:
 
 - Every record is followed by an empty row, and about 10k parcels have no coordinates. Both are dropped (2,417,838 parcels remain).
@@ -29,8 +29,7 @@ The script's docstring lists the columns. Notes on the source:
 - Use code is the four `Use Code 1st–4th Digit` description fields, as four linked menu columns. A blank level shows as `COPY.useMenu.blank`, unless nothing below it has a name.
 - Values of 0 are hidden for each variable (unknown year, vacant land, no units).
 - Square footage under 75 ft² (238 parcels) and land value under $1,000 (17,232 parcels) are treated as unknown (0): those values are data errors. The cut-offs are `MIN_SQFT` and `MIN_LAND` in the prep script.
-- Lot Size is the lot polygon's area (`Shape_Area`), joined on AIN: 2,413,597 parcels (99.8%) have one. Polygons under 100 ft² are slivers and count as unknown.
-- Land Value per Lot Sq Ft is land value ÷ lot size, to 3 significant figures (a float column, since big rural lots go for cents a square foot). About 358k parcels, mostly condo units, share one stacked polygon per complex; for them it's the complex's combined land value over its lot, and Lot Size is the complex's lot.
+- Lot Size is the lot polygon's area (`Shape_Area`), joined on AIN: 2,413,597 parcels (99.8%) have one. Polygons under 100 ft² are slivers and count as unknown. The file holds ft², and the app converts to acres on load. Parcels that share one stacked polygon (condo units, mostly) each get the whole complex's lot.
 - Total Value per Sq Ft isn't in the file: the app works it out on load (total value ÷ square footage, whole dollars), where both are known. Square Footage is the building's area.
 - Type isn't in the file either: `src/typeClasses.ts` sorts each use code's first two levels into 15 classes on load (after `Mockups/ZoneClasses.png`, with Industrial split in three). Manufacturing takes light and heavy manufacturing, food and mineral processing; Warehousing takes warehousing and open storage; the rest, mostly parcels coded only as Industrial, go to Industrial - Other. Store takes Store and Store Combination, Office Building takes Office Building and Professional Building, 2–5 Units takes two to four units, and a missing use code has no class.
 
