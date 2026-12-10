@@ -111,8 +111,7 @@ export function summarize(
 export function formatMean(variable: VariableKey, value: number) {
   if (Number.isNaN(value)) return "–";
   if (variable === "units") return value.toFixed(1);
-  // Land value per lot ft² can average under a dollar, so it keeps its decimals.
-  return formatExact(variable, variable === "lpsf" ? value : Math.round(value));
+  return formatExact(variable, variable === "lot" ? value : Math.round(value));
 }
 
 /**
@@ -181,6 +180,7 @@ const compact = (digits: number) =>
   new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: digits });
 const plain = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
+const hundredths = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const small = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
 
 /** 0.5, 950, 122k, 1.5M; years as they are. */
@@ -194,13 +194,13 @@ export function formatValue(variable: VariableKey, value: number) {
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
-/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², $612/ft², 1955, 12. */
+/** A parcel's exact value, as the tooltip shows it: $1,234,567, 1,632 ft², 0.17 acres, $612/ft², 1955, 12. */
 export function formatExact(variable: VariableKey, value: number) {
   if (variable === "type") return COPY.typeClasses[TYPE_CLASSES[value - 1]!.key];
   if (variable === "land" || variable === "impr" || variable === "total") return money.format(value);
-  if (variable === "sqft" || variable === "lot") return `${plain.format(value)} ft²`;
-  // Land on big rural lots goes for cents a square foot.
-  if (variable === "lpsf") return value < 10 ? `$${small.format(value)}/ft²` : `${money.format(value)}/ft²`;
+  if (variable === "sqft") return `${plain.format(value)} ft²`;
+  // Most lots are a fraction of an acre.
+  if (variable === "lot") return `${(value < 0.1 ? small : value < 100 ? hundredths : plain).format(value)} acres`;
   if (variable === "ppsf") return `${money.format(value)}/ft²`;
   if (variable === "year") return String(value);
   return plain.format(value);
@@ -218,7 +218,7 @@ export function parseValue(text: string) {
 export function niceValue(variable: VariableKey, value: number) {
   if (variable === "year" || variable === "units") return Math.round(value);
   if (value <= 0) return 0;
-  if (value < 100 && variable !== "lpsf") return Math.round(value);
+  if (value < 100 && variable !== "lot") return Math.round(value);
   const step = 10 ** (Math.floor(Math.log10(value)) - 1);
   return Math.round(value / step) * step;
 }

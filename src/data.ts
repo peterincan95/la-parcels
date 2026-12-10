@@ -1,15 +1,16 @@
 /** Loads public/data (written by scripts/prep_data.py and scripts/prep_map.py). */
 import { typeValues } from "./typeClasses";
 
-export type VariableKey = "land" | "impr" | "total" | "year" | "units" | "sqft" | "lot" | "ppsf" | "lpsf" | "type";
-export const VARIABLES: VariableKey[] = ["land", "impr", "total", "year", "units", "sqft", "lot", "ppsf", "lpsf", "type"];
+export type VariableKey = "year" | "land" | "impr" | "total" | "units" | "sqft" | "lot" | "ppsf" | "type";
+/** In the order the menu, stats panel and popup list them. */
+export const VARIABLES: VariableKey[] = ["year", "land", "impr", "total", "units", "sqft", "lot", "ppsf", "type"];
 
 /** Variables of classes rather than amounts: coloured per class, with no ramp, filter or mean. */
 export const isClassed = (key: VariableKey) => key === "type";
 
 interface Column {
   name: string;
-  type: "uint8" | "uint16" | "uint32" | "float32";
+  type: "uint8" | "uint16" | "uint32";
   offset: number;
 }
 
@@ -135,6 +136,9 @@ export async function loadImage(file: string) {
   return createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
 }
 
+/** The file has lot sizes in ft²; the app shows acres. */
+const SQFT_PER_ACRE = 43_560;
+
 /** Total value per ft², rounded to whole dollars; 0 (unknown) unless both are known. */
 function valuePerSqft(total: Uint32Array, sqft: Uint32Array) {
   const out = new Uint16Array(total.length);
@@ -170,7 +174,7 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
   const buffer = await fetchWithProgress(`${BASE}parcels.bin`, meta.bytes, onProgress);
   const column = (name: string) => {
     const { type, offset } = meta.columns.find((c) => c.name === name)!;
-    const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array, float32: Float32Array }[type];
+    const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[type];
     return new Type(buffer, offset, meta.count);
   };
   const total = column("total") as Uint32Array;
@@ -187,9 +191,8 @@ export async function loadParcels(onProgress: (share: number) => void): Promise<
       year: column("year") as Uint16Array,
       units: column("units") as Uint16Array,
       sqft,
-      lot: column("lot") as Uint32Array,
+      lot: Float32Array.from(column("lot"), (sqft) => sqft / SQFT_PER_ACRE),
       ppsf: valuePerSqft(total, sqft),
-      lpsf: column("lpsf") as Float32Array,
       type: typeValues(meta, use),
     },
     use,

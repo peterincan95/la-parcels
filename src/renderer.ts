@@ -31,6 +31,8 @@ const TILE_FADE_MS = 250;
 
 type Stacking = "average" | "random" | "highest";
 
+const DECIMAL_SCALE = 100_000;
+
 /** A fixed, scattered number for a parcel, so a random order stays the same from frame to frame. */
 const scatter = (i: number) => Math.imul(i ^ (i >>> 11), 2654435761) >>> 2;
 
@@ -663,8 +665,8 @@ export class Renderer {
     // value × 2^22 + index stays an exact integer in a double (values < 2^31, n < 2^22),
     // so one numeric sort orders by value and keeps the index.
     const keys = new Float64Array(n);
-    // Decimal values (land value per lot ft², down to fractions of a cent) sort by thousandths.
-    const scale = values instanceof Float32Array ? 1000 : 1;
+    // Decimal values (lot sizes in acres) sort by hundred-thousandths, under half a ft².
+    const scale = values instanceof Float32Array ? DECIMAL_SCALE : 1;
     for (let i = 0; i < n; i++) keys[i] = Math.round(values[i]! * scale) * 4194304 + i;
     keys.sort();
     const order = new Uint32Array(n);
@@ -858,7 +860,7 @@ export class Renderer {
     const found = this.picker.within(box).filter((i) => isShown(this.parcels, state, i));
     const values = this.parcels.values[state.variable];
     // As in orderBuffer: a number that sorts into drawing order and keeps the parcel's index.
-    const scale = values instanceof Float32Array ? 1000 : 1;
+    const scale = values instanceof Float32Array ? DECIMAL_SCALE : 1;
     const rank = stacking === "highest" ? (i: number) => Math.round(values[i]! * scale) : scatter;
     const keys = Float64Array.from(found, (i) => rank(i) * 4194304 + i).sort();
     const runs: number[][] = [[], [], []];

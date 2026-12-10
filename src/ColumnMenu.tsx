@@ -49,7 +49,8 @@ interface ColumnMenuProps<T> {
   selectedName: string;
   onSelect: (value: T) => void;
   /** How many parcels an item would show. Only called while the menu is open. */
-  countOf: (value: T) => number;
+  /** How many parcels an item stands for, shown after its name. Without it, no counts show. */
+  countOf?: (value: T) => number;
   /** Columns kept in the order given, with no sort buttons. */
   unsortedColumns?: number[];
   /** Short menus can do without the search box. It's kept, out of sight, for the keyboard. */
@@ -71,7 +72,7 @@ const byName = (a: string, b: string) => a.localeCompare(b, "en", { sensitivity:
 function sortItems<T>(
   items: MenuItem<T>[],
   orders: SortOrder[],
-  countOf: (value: T) => number,
+  countOf: (value: T) => number = () => 0,
   column = 0,
 ): MenuItem<T>[] {
   const isByCount = orders[column] === "count";
@@ -378,7 +379,7 @@ export function ColumnMenu<T>({
   const itemName = ({ name, value }: MenuItem<T>) => (
     <span>
       {name}
-      {value !== undefined && (
+      {countOf && value !== undefined && (
         <span className="menu-count"> ({formatCount(countOf(value))})</span>
       )}
     </span>

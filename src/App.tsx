@@ -122,10 +122,6 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     (c: number) => countWhere(counts[variable], cityCount, mask, c),
     [counts, variable, cityCount, mask],
   );
-  const countOfVariable = useCallback(
-    (v: VariableKey) => countWhere(counts[v], cityCount, mask, city),
-    [counts, cityCount, mask, city],
-  );
 
   // The stats panel: how many parcels the map shows, and each variable's mean over them.
   // Deferred, so dragging the filter stays smooth while it catches up.
@@ -462,7 +458,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         if (isClassed(key)) continue;
         fields[`CONFIG.variables.${key}.colormap`] = { type: "select", options: colormaps };
         const { rampMax } = variableStyle(key);
-        const range = key === "year" ? { min: 1800, max: 2030, step: 1 } : { min: 1, max: rampMax * 10, step: 1 };
+        const range = key === "year" ? { min: 1800, max: 2030, step: 1 } : key === "lot" ? { min: 0.01, max: 1000, step: 0.01 } : { min: 1, max: rampMax * 10, step: 1 };
         fields[`CONFIG.variables.${key}.rampMin`] = range;
         fields[`CONFIG.variables.${key}.rampMax`] = range;
       }
@@ -558,7 +554,6 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             selected={variable}
             selectedName={COPY.variables[variable]}
             onSelect={chooseVariable}
-            countOf={countOfVariable}
             unsortedColumns={[0]}
             searchable={false}
           />

@@ -15,8 +15,6 @@ are in meta.json ("columns"). Every column has `count` entries:
   impr    uint32  Improvement Value ($)
   sqft    uint32  Square Footage (building area, ft²; under MIN_SQFT is stored as 0, unknown)
   lot     uint32  Lot Size (the lot polygon's area, ft²; 0 if there's no polygon or it's under MIN_LOT)
-  lpsf    float32 Land Value per ft² of lot ($, to 3 significant figures). Condo units and the like share one stacked
-                  lot polygon, so for them it's the stack's combined land value over the lot.
   total   uint32  Total Value ($): land, improvements, fixtures and personal property
   year    uint16  Year Built (0 = unknown)
   units   uint16  Number of Units (capped at 65535)
@@ -31,7 +29,6 @@ coordinates; both are dropped.
 import csv
 import glob
 import json
-import math
 import os
 import struct
 import sys
@@ -80,25 +77,13 @@ def building_area(s):
     return v if v >= MIN_SQFT else 0
 
 
-def three_figures(v):
-    """Rounded to 3 significant figures, so the float column compresses far better."""
-    return 0.0 if v <= 0 else round(v, 2 - math.floor(math.log10(v)))
-
-
 def read_lots():
-    """AIN -> (lot area in ft², stack key). Parcels sharing an identical polygon (same
-    centre and area: condo units, mostly) share a stack key."""
+    """AIN -> lot area in ft²."""
     import pyogrio
 
-    _, table = pyogrio.read_arrow(LOTS, columns=["AIN", "Shape_Area", "CENTER_X", "CENTER_Y"], read_geometry=False)
-    ains = table.column("AIN").to_pylist()
-    areas = table.column("Shape_Area").to_pylist()
-    xs = table.column("CENTER_X").to_pylist()
-    ys = table.column("CENTER_Y").to_pylist()
-    lots = {}
-    for ain, area, x, y in zip(ains, areas, xs, ys):
-        if ain and area and x is not None and y is not None:
-            lots[ain.strip()] = (area, (round(x, 1), round(y, 1), round(area)))
+    _, table = pyogrio.read_arrow(LOTS, columns=["AIN", "Shape_Area"], read_geometry=False)
+    pairs = zip(table.column("AIN").to_pylist(), table.column("Shape_Area").to_pylist())
+    lots = {ain.strip(): area for ain, area in pairs if ain and area}
     print(f"{len(lots)} lot polygons")
     return lots
 
@@ -130,13 +115,6 @@ def main():
     with open(AINS, "w", encoding="ascii") as fh:
         fh.write("\n".join(r[10] for r in rows))
 
-    # Each stack's combined land value, so a condo unit's land value per ft² is its complex's.
-    stack_land = {}
-    for row in rows:
-        lot = lots.get(row[10])
-        if lot and row[2] > 0:
-            stack_land[lot[1]] = stack_land.get(lot[1], 0) + row[2]
-
     lon0 = min(r[0] for r in rows); lon1 = max(r[0] for r in rows)
     lat0 = min(r[1] for r in rows); lat1 = max(r[1] for r in rows)
 
@@ -151,16 +129,15 @@ def main():
     city_counts = [0] * len(city_names)
 
     cols = {k: array(t) for k, t in [("x", "H"), ("y", "H"), ("land", "I"), ("impr", "I"), ("sqft", "I"), ("total", "I"),
-                                     ("lot", "I"), ("lpsf", "f"),
+                                     ("lot", "I"),
                                      ("year", "H"), ("units", "H"), ("use", "H"), ("city", "B")]}
     sx, sy = 65535 / (lon1 - lon0), 65535 / (lat1 - lat0)
     matched = 0
     for lon, lat, land, impr, year, units, ci, cy, sqft, total, ain in rows:
-        lot = lots.get(ain)
-        area = lot[0] if lot and lot[0] >= MIN_LOT else 0
+        area = lots.get(ain, 0)
+        area = area if area >= MIN_LOT else 0
         matched += area > 0
         cols["lot"].append(min(2**32 - 1, round(area)))
-        cols["lpsf"].append(three_figures(stack_land.get(lot[1], 0) / area) if area and land > 0 else 0)
         u, c = combo_map[ci], city_map[cy]
         combo_counts[u] += 1
         city_counts[c] += 1
@@ -174,12 +151,12 @@ def main():
     columns, offset = [], 0
     with open(os.path.join(OUT, "parcels.bin"), "wb") as fh:
         # 4-byte columns first, so every column starts on its own type's alignment
-        for k in ["land", "impr", "sqft", "total", "lot", "lpsf", "x", "y", "year", "units", "use", "city"]:
+        for k in ["land", "impr", "sqft", "total", "lot", "x", "y", "year", "units", "use", "city"]:
             a = cols[k]
             if sys.byteorder != "little":
                 a.byteswap()
             fh.write(a.tobytes())
-            columns.append({"name": k, "type": {"H": "uint16", "I": "uint32", "B": "uint8", "f": "float32"}[a.typecode],
+            columns.append({"name": k, "type": {"H": "uint16", "I": "uint32", "B": "uint8"}[a.typecode],
                             "offset": offset})
             offset += len(a) * a.itemsize
     meta = {
@@ -197,7 +174,7 @@ def main():
     with open(os.path.join(OUT, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, separators=(",", ":"))
     print(f"{matched} parcels with a lot size")
-    for key in ("land", "sqft", "lot", "lpsf"):
+    for key in ("land", "sqft", "lot"):
         kept = sorted(v for v in cols[key] if v > 0)
         print(f"{key} kept:", len(kept), "min/p1/p50/max:",
               [kept[0], kept[len(kept) // 100], kept[len(kept) // 2], kept[-1]])
