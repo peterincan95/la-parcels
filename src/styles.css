@@ -1263,15 +1263,31 @@ body,
   font-size: 13px;
 }
 
-/* The ramp picker, greyed out while Type is shown */
+/* Greys out the ramp picker while Type is shown. A fieldset doesn't hold its contents to its own height,
+   so it stays out of the layout, and the ramps shrink and scroll as part of the panel. */
 .settings-colors {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  display: contents;
 }
 
-.settings-colors:disabled {
+/* A short window has too little room for the ramps to scroll alone, so the whole panel does. */
+@media (max-height: 640px) {
+  .settings-panel {
+    overflow-y: auto;
+    scrollbar-color: #777 var(--panel);
+    scrollbar-width: thin;
+  }
+
+  .settings-panel > *,
+  .settings-colors > * {
+    flex-shrink: 0;
+  }
+
+  .settings-ramps {
+    overflow-y: visible;
+  }
+}
+
+.settings-colors:disabled > * {
   opacity: 0.35;
 }
 
