@@ -11,6 +11,13 @@ const LINE_HEIGHT_PIXELS = 16;
 // Wheel zoom eases in rather than jumping: each frame closes this share of the gap
 // per millisecond, as a time constant (63% of the way in this long, 95% in three times it).
 const WHEEL_EASE_MS = 60;
+// A drag's speed at release comes from its last stretch. Holding still for longer than
+// this before letting go leaves the map where it is.
+const THROW_WINDOW_MS = 80;
+const THROW_HOLD_MS = 50;
+// Slower than this (px per ms), a release doesn't drift, and a drift ends.
+const THROW_MIN_SPEED = 0.1;
+const DRIFT_END_SPEED = 0.02;
 // How long fitBox takes to fly there.
 const FLY_MS = 800;
 
@@ -37,7 +44,11 @@ export class PanZoom {
   private isEnabled = true;
   private isLocked = false;
   private pointers = new Map<number, Pointer>();
+  /** The frame of a flight or a drift; only one runs at a time. */
   private flight = 0;
+  /** Where a one-finger drag has just been, for its speed at release. */
+  private trail: (Pointer & { time: number })[] = [];
+  private wasPinched = false;
   /** Wheel zoom still to come, as a log of the zoom factor, and where it's centred. */
   private glide = { frame: 0, remaining: 0, shareX: 0.5, shareY: 0.5, last: 0 };
 
@@ -47,6 +58,8 @@ export class PanZoom {
     private yDirection: 1 | -1,
     private maxZoom: number,
     private onChange: (camera: Camera) => void,
+    /** How long a drag's momentum lasts, as a time constant in ms; 0 for none. */
+    private momentum: () => number = () => 0,
   ) {
     plot.addEventListener("wheel", this.onWheel, { passive: false });
     plot.addEventListener("pointerdown", this.onPointerDown);
@@ -123,6 +136,29 @@ export class PanZoom {
   private stopFlight() {
     cancelAnimationFrame(this.flight);
     this.flight = 0;
+    this.plot.classList.remove("drifting");
+  }
+
+  /** Moves the map on after a drag, slowing from the drag's speed (px per ms). */
+  private drift(speedX: number, speedY: number) {
+    const lasts = this.momentum();
+    if (!(lasts > 0) || Math.hypot(speedX, speedY) < THROW_MIN_SPEED) return;
+    this.stopFlight();
+    this.plot.classList.add("drifting");
+    let last = performance.now();
+    const step = (now: number) => {
+      const elapsed = clamp(now - last, 0, 100);
+      last = now;
+      const slowed = Math.exp(-elapsed / lasts);
+      const reach = lasts * (1 - slowed);
+      const [moveX, moveY] = [speedX * reach, speedY * reach];
+      speedX *= slowed;
+      speedY *= slowed;
+      if (Math.hypot(speedX, speedY) < DRIFT_END_SPEED) this.stopFlight();
+      else this.flight = requestAnimationFrame(step);
+      this.panBy(moveX, moveY);
+    };
+    this.flight = requestAnimationFrame(step);
   }
 
   private stopGlide() {
@@ -184,6 +220,16 @@ export class PanZoom {
     this.onChange(this.camera);
   }
 
+  /** Moves the map by CSS px. */
+  private panBy(moveX: number, moveY: number) {
+    const { zoom, x, y } = this.camera;
+    this.moveTo({
+      zoom,
+      x: x - moveX / (this.width * this.fill[0] * zoom),
+      y: y - (this.yDirection * moveY) / (this.height * this.fill[1] * zoom),
+    });
+  }
+
   /** Zooms while keeping the data under a point on the plot still. */
   private zoomAround(shareX: number, shareY: number, factor: number) {
     const zoom = clamp(this.camera.zoom * factor, 1, this.maxZoom);
@@ -230,6 +276,8 @@ export class PanZoom {
     this.stopGlide();
     this.plot.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, { x, y });
+    this.wasPinched = this.pointers.size > 1;
+    this.trail = [{ x, y, time: event.timeStamp }];
     this.plot.classList.add("panning");
   };
 
@@ -246,20 +294,23 @@ export class PanZoom {
       const [shareX, shareY] = this.share((next.x + other.x) / 2, (next.y + other.y) / 2);
       if (before > 0) this.zoomAround(shareX, shareY, after / before);
     }
-    const { zoom, x, y } = this.camera;
     // Each finger moves the middle of a pinch by half its own movement.
     const weight = other ? 0.5 : 1;
-    const moveY = ((next.y - pointer.y) * weight) / (this.height * this.fill[1] * zoom);
-    this.moveTo({
-      zoom,
-      x: x - ((next.x - pointer.x) * weight) / (this.width * this.fill[0] * zoom),
-      y: y - this.yDirection * moveY,
-    });
+    this.panBy((next.x - pointer.x) * weight, (next.y - pointer.y) * weight);
     this.pointers.set(event.pointerId, next);
+    this.trail.push({ ...next, time: event.timeStamp });
+    while (event.timeStamp - this.trail[0]!.time > THROW_WINDOW_MS) this.trail.shift();
   };
 
   private onPointerEnd = (event: PointerEvent) => {
-    this.pointers.delete(event.pointerId);
-    if (this.pointers.size === 0) this.plot.classList.remove("panning");
+    if (!this.pointers.delete(event.pointerId) || this.pointers.size > 0) return;
+    this.plot.classList.remove("panning");
+    const first = this.trail[0];
+    const last = this.trail.at(-1);
+    // Fingers leave a pinch unevenly, so only a plain drag carries on.
+    if (event.type !== "pointerup" || this.wasPinched || !first || !last) return;
+    const took = last.time - first.time;
+    if (took <= 0 || event.timeStamp - last.time > THROW_HOLD_MS) return;
+    this.drift((last.x - first.x) / took, (last.y - first.y) / took);
   };
 }
