@@ -2,17 +2,17 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
-import { isClassed, loadImage, loadMap, loadParcels, loadRoads, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
+import { isClassed, loadImage, loadMap, loadOutlines, loadParcels, loadRoads, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
+import { loadLotIndex, Lots, type LotRef } from "./lots";
 import { MapOverlay } from "./mapOverlay";
-import { ParcelPopup } from "./ParcelPopup";
+import { ParcelPopup, type Selection } from "./ParcelPopup";
 import { StatsPanel } from "./StatsPanel";
 import { USER } from "./userSettings";
 import { Settings } from "./SettingsPanel";
 import { cityMenu, cityName, useMenu, useName, variableMenu } from "./menus";
 import { PanZoom } from "./panZoom";
-import { Picker } from "./picker";
 import { pointSize, Renderer, variableStyle } from "./renderer";
 import {
   ALL_CITIES,
@@ -62,7 +62,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const { meta } = parcels;
   const [useKey, setUseKey] = useState<UseKey>(ALL_USES);
   const [city, setCity] = useState(ALL_CITIES);
-  const [variable, setVariable] = useState<VariableKey>("land");
+  const [variable, setVariable] = useState<VariableKey>("year");
   const [range, setRange] = useState<[number, number] | null>(null);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   // Bumped by the dev editor after it changes copy or config.
@@ -84,11 +84,14 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   /** Re-reads the parcel under the pointer; set by the map effect. */
   const updateHover = useRef(() => {});
   // The clicked parcel, whose popup lists every variable.
-  const [selected, setSelected] = useState<number | null>(null);
-  const selectedRef = useRef<number | null>(null);
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const selectedRef = useRef<Selection | null>(null);
   selectedRef.current = selected;
   const popup = useRef<HTMLDivElement>(null);
   const selectedMarker = useRef<HTMLDivElement>(null);
+  // Outlines of the lot under the pointer and the clicked one, once the map shows lots
+  const hoverOutline = useRef<SVGPathElement>(null);
+  const selectedOutline = useRef<SVGPathElement>(null);
   /** Moves the popup and its ring to the clicked parcel; set by the map effect. */
   const placePopup = useRef(() => {});
 
@@ -177,38 +180,96 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     );
     drawOverlay.current = redrawOverlay;
 
+    // The finer outlines only matter zoomed in.
+    if (overlay) {
+      loadOutlines().then(
+        (outlines) => {
+          if (isGone) return;
+          overlay.setOutlines(outlines);
+          redrawOverlay();
+        },
+        (e: Error) => console.error(e),
+      );
+    }
+
+    // So do the lots' index and, zoomed in, their tiles; without them parcels stay points.
+    let lots: Lots | null = null;
+    loadLotIndex().then(
+      (index) => {
+        if (isGone) return;
+        lots = new Lots(index, parcels, () => r.requestRender());
+        r.setLots(lots);
+      },
+      (e: Error) => console.error(e),
+    );
+    r.onLotsReady = () => {
+      update();
+      place();
+    };
+
     // Hover tooltip: past CONFIG.tooltipMinZoom, the shown parcel nearest the pointer.
-    let picker: Picker | null = null;   // built the first time it's needed
     let pointer: { x: number; y: number } | null = null;
     const hide = () => {
       tooltip.current?.classList.remove("shown");
       marker.current?.classList.remove("shown");
+      hoverOutline.current?.setAttribute("d", "");
     };
     const view = () => ({ camera: r.camera, fill: r.fill, ...size });
     const dotSize = () => Math.min(CONFIG.pointSizeMax, pointSize() * r.camera.zoom ** CONFIG.pointGrowth);
-    /** The shown parcel under a point on the map, or -1; only once zoomed in to the tooltip's zoom. */
-    const pick = (x: number, y: number) => {
-      if (!r.state || r.camera.zoom < CONFIG.tooltipMinZoom) return -1;
-      picker ??= new Picker(parcels);
+    /** The map reads as lots rather than points. */
+    const showsLots = () => lots !== null && r.lotsShown() >= 0.5;
+    /** The spot of the data (shares) under a point on the map, and back. */
+    const shareAt = (x: number, y: number): [number, number] => [
+      r.camera.x + (x / size.width - 0.5) / (r.fill[0] * r.camera.zoom),
+      r.camera.y - (y / size.height - 0.5) / (r.fill[1] * r.camera.zoom),
+    ];
+    const screenAt = (x: number, y: number) => ({
+      x: size.width * (0.5 + (x - r.camera.x) * r.fill[0] * r.camera.zoom),
+      y: size.height * (0.5 - (y - r.camera.y) * r.fill[1] * r.camera.zoom),
+    });
+    const outline = (path: SVGPathElement, lot: LotRef | null) => {
+      const rings = lot ? lots!.rings(lot) : [];
+      path.setAttribute("d", rings.map((ring) => {
+        let d = "";
+        for (let k = 0; k < ring.length; k += 2) {
+          const { x, y } = screenAt(ring[k]!, ring[k + 1]!);
+          d += `${k ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
+        }
+        return `${d}Z`;
+      }).join(""));
+    };
+    /**
+     * The shown parcel under a point on the map, and its lot once the map shows lots; only
+     * from the tooltip's zoom in. A lot's parcel is the one that gives it its colour.
+     */
+    const pick = (x: number, y: number): { parcel: number; lot: LotRef | null } | null => {
+      if (!r.state || r.camera.zoom < CONFIG.tooltipMinZoom) return null;
+      const lot = showsLots() ? lots!.at(...shareAt(x, y), r.state) : null;
+      if (lot) return { parcel: lots!.best(lot, r.state), lot };
       const radius = Math.max(CONFIG.tooltipPickRadius, dotSize() / 2 + 2);
-      return picker.nearest(x, y, radius, view(), r.state);
+      const parcel = r.picker.nearest(x, y, radius, view(), r.state, showsLots() ? lots!.covered : undefined);
+      return parcel < 0 ? null : { parcel, lot: null };
     };
     const update = () => {
       const state = r.state;
       const isBusy = element.classList.contains("panning") || document.body.dataset.devEditorMode;
       if (!pointer || !state || isBusy) return hide();
-      const i = pick(pointer.x, pointer.y);
+      const picked = pick(pointer.x, pointer.y);
       // The clicked parcel's popup already shows its value.
-      if (i < 0 || i === selectedRef.current) return hide();
-      const at = picker!.screenOf(i, view());
-      const dot = dotSize();
+      if (!picked || selectedRef.current?.units.includes(picked.parcel)) return hide();
+      const { parcel: i, lot } = picked;
+      // A point's tooltip sits over the point, and a lot's follows the pointer.
+      const at = lot ? pointer : r.picker.screenOf(i, view());
+      const dot = lot ? 0 : dotSize();
       const tip = tooltip.current!;
       tip.querySelector(".tooltip-label")!.textContent = COPY.variables[state.variable];
       tip.querySelector(".tooltip-value")!.textContent = formatExact(state.variable, parcels.values[state.variable][i]!);
       tip.style.setProperty("--x", `${at.x}px`);
       tip.style.setProperty("--y", `${at.y - dot / 2}px`);
       tip.classList.add("shown");
+      outline(hoverOutline.current!, lot);
       const ring = marker.current!;
+      if (lot) return ring.classList.remove("shown");
       ring.style.setProperty("--x", `${at.x}px`);
       ring.style.setProperty("--y", `${at.y}px`);
       ring.style.setProperty("--size", `${dot + 6}px`);
@@ -217,14 +278,16 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     updateHover.current = update;
 
     // Click popup: anchored above the clicked parcel, or below it near the top of the map.
+    // On a lot, that's the spot that was clicked.
     const place = () => {
-      const i = selectedRef.current;
+      const selection = selectedRef.current;
       const box = popup.current!;
       const ring = selectedMarker.current!;
-      if (i === null) return ring.classList.remove("shown");
-      picker ??= new Picker(parcels);
-      const at = picker.screenOf(i, view());
-      const dot = dotSize();
+      const lot = selection && showsLots() ? lots!.of(selection.parcel) : null;
+      outline(selectedOutline.current!, lot);
+      if (!selection) return ring.classList.remove("shown");
+      const at = selection.anchor ? screenAt(...selection.anchor) : r.picker.screenOf(selection.parcel, view());
+      const dot = lot ? 0 : dotSize();
       const isBelow = at.y - dot / 2 - box.offsetHeight - 14 < 0;
       box.classList.toggle("below", isBelow);
       box.style.setProperty("--x", `${Math.min(size.width - box.offsetWidth / 2 - 8, Math.max(box.offsetWidth / 2 + 8, at.x))}px`);
@@ -232,7 +295,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       ring.style.setProperty("--x", `${at.x}px`);
       ring.style.setProperty("--y", `${at.y}px`);
       ring.style.setProperty("--size", `${dot + 6}px`);
-      ring.classList.add("shown");
+      ring.classList.toggle("shown", !lot);
     };
     placePopup.current = place;
     // A click is a press and release that barely moves; drags pan instead.
@@ -246,8 +309,13 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       pressed = null;
       if (moved > 4) return;
       const { left, top } = element.getBoundingClientRect();
-      const i = pick(event.clientX - left, event.clientY - top);
-      setSelected(i < 0 ? null : i);
+      const [x, y] = [event.clientX - left, event.clientY - top];
+      const picked = pick(x, y);
+      if (!picked) return setSelected(null);
+      const { parcel, lot } = picked;
+      setSelected(lot
+        ? { parcel, units: lots!.shownIn(lot, r.state!), anchor: shareAt(x, y) }
+        : { parcel, units: [parcel], anchor: null });
     };
     element.addEventListener("pointerdown", onDown);
     element.addEventListener("pointerup", onUp);
@@ -300,6 +368,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       }
       cancelAnimationFrame(overlayFrame);
       isGone = true;
+      lots?.destroy();
       updateHover.current = () => {};
       placePopup.current = () => {};
       drawOverlay.current = () => {};
@@ -355,7 +424,15 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.pointSizeMax": { min: 1, max: 40, step: 0.5, unit: "px" },
         "CONFIG.roundPointsFrom": { min: 1, max: 20, step: 0.5, unit: "px" },
         "CONFIG.mapFill": { min: 0.5, max: 1, step: 0.01 },
-        "CONFIG.maxZoom": { min: 10, max: 1000, step: 10 },
+        "CONFIG.maxZoom": { min: 10, max: 2000, step: 10 },
+        "CONFIG.lotsLoadFrom": { min: 0.5, max: 5, step: 0.1, unit: "m/px" },
+        "CONFIG.lotsFadeFrom": { min: 0.5, max: 5, step: 0.1, unit: "m/px" },
+        "CONFIG.lotsFadeTo": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
+        "CONFIG.lotOpacity": { min: 0.05, max: 1, step: 0.05 },
+        "CONFIG.lotGapWidth": { min: 0, max: 4, step: 0.25, unit: "px" },
+        "CONFIG.lotGapFadeFrom": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
+        "CONFIG.lotGapFadeTo": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
+        "CONFIG.lotGlow": { min: 0, max: 1, step: 0.05 },
         "CONFIG.histogramBins": { min: 10, max: 120, step: 1 },
         "CONFIG.tooltipMinZoom": { min: 1, max: 100, step: 1 },
         "CONFIG.tooltipPickRadius": { min: 2, max: 30, step: 1, unit: "px" },
@@ -504,11 +581,15 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       <div className="map" ref={plot}>
         <canvas ref={canvas} role="img" aria-label={COPY.map} />
         <canvas ref={overlayCanvas} className="map-overlay" aria-hidden="true" />
+        <svg className="map-overlay lot-outlines" aria-hidden="true">
+          <path ref={hoverOutline} />
+          <path ref={selectedOutline} className="selected" />
+        </svg>
         <StatsPanel summary={summary} variable={variable} />
         <Settings variable={variable} onChange={() => setVersion((v) => v + 1)} />
         <div className="hover-marker" ref={marker} aria-hidden="true" />
         <div className="hover-marker selected" ref={selectedMarker} aria-hidden="true" />
-        <ParcelPopup ref={popup} parcels={parcels} parcel={selected} variable={variable} onClose={() => setSelected(null)} />
+        <ParcelPopup ref={popup} parcels={parcels} selection={selected} variable={variable} onStep={(parcel) => setSelected((s) => s && { ...s, parcel })} onClose={() => setSelected(null)} />
         <div className="tooltip" ref={tooltip} aria-hidden="true">
           <span className="tooltip-label" />
           <span className="tooltip-value" />

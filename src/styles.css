@@ -501,6 +501,24 @@ body,
   pointer-events: none;
 }
 
+/* The lot under the pointer, and the clicked one */
+
+.lot-outlines {
+  width: 100%;
+  height: 100%;
+}
+
+.lot-outlines path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+}
+
+.lot-outlines path.selected {
+  stroke-width: 3px;
+}
+
 /* Stats: the number of parcels shown and each variable's mean, top right of the map */
 
 .stats-panel {
@@ -681,6 +699,48 @@ body,
   color: var(--text-muted);
   background: none;
   cursor: pointer;
+}
+
+/* Stepping through the parcels that share a lot */
+
+.parcel-units {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 -6px 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.parcel-units button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-soft);
+  background: none;
+  cursor: pointer;
+}
+
+.parcel-units button:hover {
+  color: var(--text);
+  background: var(--menu);
+}
+
+.parcel-units button:focus-visible {
+  outline: 2px solid var(--text);
+}
+
+.parcel-units svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .parcel-close svg {

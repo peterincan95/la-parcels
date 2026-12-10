@@ -5,11 +5,13 @@
  * stay even.
  */
 import { CONFIG } from "./config.js";
-import type { MapData, Roads } from "./data";
+import type { MapData, Outlines, Roads } from "./data";
 import type { Camera } from "./renderer";
 
 const GRID = 65535;
 const MAX_PIXEL_RATIO = 2;
+// From this scale in (metres per CSS px) the finer outlines are drawn, where they're in view.
+const FINE_SCALE = 8;
 const LABEL_FONT = '500 12px Roboto, sans-serif';
 const LABEL_HALF_HEIGHT = 8;
 const LABEL_GAP = 6;
@@ -39,6 +41,13 @@ export interface OverlayOptions {
 export const cityKey = (name: string) =>
   name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
 
+/** A finely drawn ring, and its extent in the grid, so only those in view are drawn. */
+interface FineRing {
+  ring: number[];
+  path: Path2D | null;
+  box: [number, number, number, number];
+}
+
 interface Box {
   left: number;
   right: number;
@@ -55,6 +64,7 @@ export class MapOverlay {
   private county: Path2D | null = null;
   private cities: Path2D | null = null;
   private cityPaths = new Map<string, Path2D>();
+  private fine: { county: FineRing[]; cities: FineRing[][] } | null = null;
   private labelWidths = new Map<string, number>();
   private roads: Roads | null = null;
   /** Each road name's width, measured when first drawn. Negative until then. */
@@ -73,6 +83,28 @@ export class MapOverlay {
     this.roadNameWidths = new Float32Array(roads.names.length).fill(-1);
   }
 
+  setOutlines({ county, cities }: Outlines) {
+    const measure = (ring: number[]): FineRing => {
+      const box: FineRing["box"] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < ring.length; i += 2) {
+        box[0] = Math.min(box[0], ring[i]!);
+        box[1] = Math.min(box[1], ring[i + 1]!);
+        box[2] = Math.max(box[2], ring[i]!);
+        box[3] = Math.max(box[3], ring[i + 1]!);
+      }
+      return { ring, path: null, box };
+    };
+    this.fine = { county: county.map(measure), cities: cities.map((rings) => rings.map(measure)) };
+  }
+
+  /** Strokes the fine rings that cross the view. */
+  private strokeFine(rings: FineRing[], view: FineRing["box"]) {
+    for (const r of rings) {
+      if (r.box[0] > view[2] || r.box[2] < view[0] || r.box[1] > view[3] || r.box[3] < view[1]) continue;
+      this.context.stroke((r.path ??= this.path([r.ring])));
+    }
+  }
+
   resize(width: number, height: number, fill: readonly [number, number]) {
     this.ratio = Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1);
     this.width = width;
@@ -84,6 +116,7 @@ export class MapOverlay {
       this.aspect = aspect;
       this.county = this.path(this.map.county);
       this.cities = this.path(this.map.cities.flatMap((c) => c.rings));
+      for (const r of [...(this.fine?.county ?? []), ...(this.fine?.cities.flat() ?? [])]) r.path = null;
       this.cityPaths = new Map(this.map.cities.map((c) => [cityKey(c.name), this.path(c.rings)]));
     }
   }
@@ -111,22 +144,30 @@ export class MapOverlay {
     context.setTransform(scale * ratio, 0, 0, -scale * ratio, toScreenX(0) * ratio, toScreenY(0) * ratio);
     context.lineJoin = "round";
     const picked = options.picked === null ? null : cityKey(options.picked);
+    const fine = options.metresPerPixel <= FINE_SCALE ? this.fine : null;
+    const halfX = GRID * (0.5 / (fill[0] * camera.zoom));
+    const halfY = GRID * (0.5 / (fill[1] * camera.zoom));
+    const view: FineRing["box"] = [camera.x * GRID - halfX, camera.y * GRID - halfY, camera.x * GRID + halfX, camera.y * GRID + halfY];
     // With a city picked, everything but that city fades.
     context.globalAlpha = picked === null ? 1 : CONFIG.unpickedOpacity;
     if (options.cityLines) {
       context.strokeStyle = CONFIG.cityLine;
       context.lineWidth = CONFIG.cityLineWidth / scale;
-      context.stroke(this.cities);
+      if (fine) this.strokeFine(fine.cities.flat(), view);
+      else context.stroke(this.cities);
     }
     context.strokeStyle = CONFIG.countyLine;
     context.lineWidth = CONFIG.countyLineWidth / scale;
-    context.stroke(this.county);
+    if (fine) this.strokeFine(fine.county, view);
+    else context.stroke(this.county);
     context.globalAlpha = 1;
     const pickedPath = picked === null ? undefined : this.cityPaths.get(picked);
     if (pickedPath) {
       context.strokeStyle = CONFIG.pickedCityLine;
       context.lineWidth = CONFIG.pickedCityLineWidth / scale;
-      context.stroke(pickedPath);
+      const index = this.map.cities.findIndex((c) => cityKey(c.name) === picked);
+      if (fine) this.strokeFine(fine.cities[index]!, view);
+      else context.stroke(pickedPath);
     }
 
     // City names claim their space first; road names fit around them.

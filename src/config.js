@@ -96,6 +96,17 @@ export const CONFIG = {
   pointSizeMax: 16.5, // CSS px
   roundPointsFrom: 4, // CSS px; smaller points are drawn as squares
 
+  // Lots: zoomed in, points fade into the parcels' lot polygons (built by scripts/prep_lots.py).
+  // Scales are in metres per CSS px.
+  lotsLoadFrom: 4, // lots start loading at this scale
+  lotsFadeFrom: 3, // all points at this scale and further out
+  lotsFadeTo: 2, // all lots at this scale and further in
+  lotOpacity: 0.9, // 0–1
+  lotGapWidth: 1, // CSS px; the gap cut along lot edges
+  lotGapFadeFrom: 3, // no gaps at this scale and further out
+  lotGapFadeTo: 1, // full gaps at this scale and further in
+  lotGlow: 0.25, // 0–1; share of the glow kept once lots show
+
   // Hillshade, under the points and clipped to the county (built by scripts/prep_map.py)
   hillshadeOpacity: 0.65, // 0–1; the hillshade over the background (0 hides it)
   hillshadeGround: 30, // 0–255; grey of flat ground
@@ -138,7 +149,7 @@ export const CONFIG = {
   // View
   background: "#000000",
   mapFill: 0.94, // share of the map's width or height the county fills at the home view
-  maxZoom: 160,
+  maxZoom: 1000,
 
   // Tooltip
   tooltipMinZoom: 12, // zoom (1 = whole county) from which hovering shows a parcel's value
