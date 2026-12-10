@@ -21,7 +21,7 @@ Sources, all in `Data/` (not in git):
 python scripts/prep_data.py
 ```
 
-writes `public/data/parcels.bin` (column-major, about 46 MB) and `public/data/meta.json`.
+writes `public/data/parcels.bin` (column-major, about 85 MB) and `public/data/meta.json`.
 The script's docstring lists the columns. Notes on the source:
 
 - Every record is followed by an empty row, and about 10k parcels have no coordinates. Both are dropped (2,417,838 parcels remain).
@@ -35,10 +35,16 @@ The script's docstring lists the columns. Notes on the source:
 - Type isn't in the file either: `src/typeClasses.ts` sorts each use code's first two levels into 15 classes on load (after `Mockups/ZoneClasses.png`, with Industrial split in three). Manufacturing takes light and heavy manufacturing, food and mineral processing; Warehousing takes warehousing and open storage; the rest, mostly parcels coded only as Industrial, go to Industrial - Other. Store takes Store and Store Combination, Office Building takes Office Building and Professional Building, 2–5 Units takes two to four units, and a missing use code has no class.
 
 ```powershell
+python scripts/prep_lots.py
+```
+
+writes `lots.bin` (30.5 MB) and `lots.json` (its index): the lot polygons the map swaps points for once zoomed in. It needs `Data/parcel_ains.txt`, which `prep_data.py` writes, so rerun it whenever the parcels change. Lots are simplified to 0.15 m and sorted into 2,805 tiles of about 2 km, none over 71 kB, each compressed on its own so the app can fetch one with a range request. A lot is never cut: it's whole in one tile. The 358k parcels that share stacked polygons become one lot that lists them all. 3,102 parcels have no lot (or one under 100 ft²) and stay points at every zoom. The script's docstring describes the format.
+
+```powershell
 python scripts/prep_map.py
 ```
 
-then writes the backdrop into `public/data`: `map.json` (county and city outlines and label points, about 140 kB), three hillshades and a county mask. The DEM is already in the map's equirectangular grid, so it's cropped rather than warped, and shaded with each row's true cell width. The hillshades come from the DEM averaged over 8 × 8, 3 × 3 and 1 × 1 cells (about 240 m, 90 m and 30 m), so zoomed out the relief is generalized rather than noisy; the map blends between them by zoom (`CONFIG.hillshadeDetail`). The DEM stops at 33°N, so San Clemente Island has an outline but no hillshade.
+then writes the backdrop into `public/data`: `map.json` (county and city outlines and label points, about 140 kB), three hillshades, a county mask, and `outlines.json` (the outlines again to about 1 m, for zooming in). The DEM is already in the map's equirectangular grid, so it's cropped rather than warped, and shaded with each row's true cell width. The hillshades come from the DEM averaged over 8 × 8, 3 × 3 and 1 × 1 cells (about 240 m, 90 m and 30 m), so zoomed out the relief is generalized rather than noisy; the map blends between them by zoom (`CONFIG.hillshadeDetail`). The DEM stops at 33°N, so San Clemente Island has an outline but no hillshade.
 
 ```powershell
 python scripts/prep_roads.py
@@ -60,6 +66,10 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 - Type is coloured per class instead (`CONFIG.variables.type.colors`), with a classed legend; it has no filter, mean or ramp choice, so those are greyed out or left out while it's shown.
 - Each variable has its own ramp from cmocean or Scientific colour maps (`src/colormaps.js`), on a log or linear scale.
 - Points are drawn in order of value, lowest first, so where they overlap the highest value is on top.
+- Zoomed in, points fade into lot polygons between 3 and 2 metres per CSS px (`CONFIG.lots*`, `lot*`). Tiles start loading at 4, in a web worker (`src/lotWorker.ts`), and up to 80 are kept (`src/lots.ts`); a parcel stays a point until its tile is in, and everything stays points if the lots can't load. Tiles hold only shapes: colours come from the values already loaded, so changing the variable, menus or filter downloads nothing. `src/lotLayer.ts` draws them, with a thin gap cut along each edge.
+- A lot shared by several parcels takes the highest value the map shows among them. Clicking it opens that parcel, with arrows to step through the rest.
+- Road lines fade out as lots come in, since the gaps between lots show the streets; their names stay.
+- From 5 metres per px in, only the points near the view are drawn, not all 2.4 million, which more than halves the time a frame takes.
 - Under the points, a hillshade clipped to the county (greys in `CONFIG.hillshade*`); over them, the county outline, city outlines and city names. The settings panel can turn city outlines and names off.
 - Roads, as in the 311 apps: grey lines (each tier `width` CSS px wide, drawn as thin quads since WebGL lines are 1 pixel) that show where the map is darker than they are, each tier fading in by map scale, with names along them closer in (`CONFIG.roadTiers`). They load after the parcels, and the settings panel can hide them.
 - Picking a city flies the map to its parcels, brightens its outline and name, and fades the other outlines and names (`CONFIG.pickedCity*`, `unpickedOpacity`). Menu and outline names are matched ignoring case and accents. Clearing the pick leaves the view where it is.
@@ -70,4 +80,4 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 
 - **App:** GitHub Pages. `.github/workflows/deploy-pages.yml` builds and deploys on every push to `main`.
 - **Data:** Cloudflare R2 bucket `la-parcels-data`, served at `https://la-parcels-data.peteratwoodmaps.com/<version>/`. The workflow points `VITE_DATA_URL` there and leaves `data/` out of the Pages build.
-- **New data:** after rebuilding, upload it to a new version folder with `.\scripts\upload_data.ps1 -Bucket la-parcels-data -Version <yyyy-mm>`, then change the address in the workflow. Files are cached for a year, so never overwrite a folder.
+- **New data:** after rebuilding, upload it to a new version folder with `.\scripts\upload_data.ps1 -Bucket la-parcels-data -Version <yyyy-mm>`, then change the address in the workflow. Files are cached for a year, so never overwrite a folder. Files go up gzipped except `lots.bin`, which the app reads in byte ranges. (If a server ignores the ranges and sends the whole file, the app uses that.)

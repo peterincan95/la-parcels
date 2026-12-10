@@ -23,6 +23,8 @@ are in meta.json ("columns"). Every column has `count` entries:
   use     uint16  index into meta.useCodes.combos (the 4 use-code levels)
   city    uint8   index into meta.cities (City Tax Rate Area)
 
+Also writes Data/parcel_ains.txt, each parcel's AIN in file order, for prep_lots.py.
+
 The raw export has an empty row after every record, and some parcels have no
 coordinates; both are dropped.
 """
@@ -37,6 +39,7 @@ from array import array
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "public", "data")
+AINS = os.path.join(ROOT, "Data", "parcel_ains.txt")
 
 LEVELS = ["Use Code 1st Digit", "Use Code 2nd Digit", "Use Code 3rd Digit", "Use Code 4th Digit"]
 CITY = "City Tax Rate Area"
@@ -124,6 +127,8 @@ def main():
                          building_area(r["Square Footage"]), num(r["Total Value"]), r["AIN"].strip()))
     n = len(rows)
     print(f"{n} parcels")
+    with open(AINS, "w", encoding="ascii") as fh:
+        fh.write("\n".join(r[10] for r in rows))
 
     # Each stack's combined land value, so a condo unit's land value per ft² is its complex's.
     stack_land = {}
