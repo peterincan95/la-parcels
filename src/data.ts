@@ -109,6 +109,25 @@ export async function loadMap(): Promise<MapData> {
   return response.json();
 }
 
+/** outlines.json: map.json's outlines in finer detail, in the same grid and city order. */
+export interface Outlines {
+  county: number[][];
+  cities: number[][][];
+}
+
+export async function loadOutlines(): Promise<Outlines> {
+  const response = await fetch(`${BASE}outlines.json`);
+  if (!response.ok) throw new Error(`outlines.json: ${response.status}`);
+  const { scale, county, cities }: Outlines & { scale: number } = await response.json();
+  // Stored as steps from vertex to vertex on a finer grid.
+  const unpack = (ring: number[]) => {
+    let x = 0;
+    let y = 0;
+    return ring.map((step, i) => (i % 2 ? (y += step) : (x += step)) / scale);
+  };
+  return { county: county.map(unpack), cities: cities.map((rings) => rings.map(unpack)) };
+}
+
 /** An image from the data folder, with its grey values left as they are. */
 export async function loadImage(file: string) {
   const response = await fetch(`${BASE}${file}`);

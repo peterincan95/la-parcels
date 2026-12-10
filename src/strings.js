@@ -102,6 +102,10 @@ export const COPY = {
   popup: {
     close: "Close",
     unknown: "—", // shown for a value of 0 (unknown)
+    // On a lot several parcels share (condo units): which one is listed, and the arrows' names
+    unitCount: "{index} / {count}",
+    previousUnit: "Lorem ipsum",
+    nextUnit: "Dolor sit",
   },
 
   // The stats panel, top right of the map: the number of parcels shown (after the filters),

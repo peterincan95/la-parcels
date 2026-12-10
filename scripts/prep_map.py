@@ -3,6 +3,7 @@ Builds the map's backdrop from the files in Data/ into public/data/:
 
   map.json              county outline, city outlines and label points, and where the
                         hillshade and mask images sit
+  outlines.json         the same outlines to about a metre, for zooming in to lots
   hillshade-1.webp      hillshade from the full 1 arc-second DEM (about 30 m)
   hillshade-3.webp      from the DEM averaged over 3 × 3 cells (about 90 m)
   hillshade-8.webp      from the DEM averaged over 8 × 8 cells (about 240 m)
@@ -36,6 +37,9 @@ GRID = 65535
 # Simplification, in degrees: about 20 m for the county, 15 m for cities.
 COUNTY_TOLERANCE = 0.0002
 CITY_TOLERANCE = 0.00015
+# For outlines.json: about 1 m, on a grid FINE times finer.
+FINE_TOLERANCE = 0.00001
+FINE = 32
 
 DEM_FILE = DATA / "DEM_Mosaic.tif"
 NODATA_ABOVE = 1e30
@@ -57,6 +61,20 @@ def main():
 
     def grid(lon, lat):
         return round((lon - lon0) / (lon1 - lon0) * GRID), round((lat - lat0) / (lat1 - lat0) * GRID)
+
+    def fine_rings(geometry):
+        """Rings on the finer grid, each as [x, y, then the step to each next vertex]."""
+        rings = []
+        simple = geometry.simplify(FINE_TOLERANCE, preserve_topology=True)
+        for polygon in simple.geoms if isinstance(simple, MultiPolygon) else [simple]:
+            for ring in [polygon.exterior, *polygon.interiors]:
+                flat, before = [], (0, 0)
+                for lon, lat in ring.coords:
+                    at = (round((lon - lon0) / (lon1 - lon0) * GRID * FINE), round((lat - lat0) / (lat1 - lat0) * GRID * FINE))
+                    flat += [at[0] - before[0], at[1] - before[1]]
+                    before = at
+                rings.append(flat)
+        return rings
 
     def rings_of(geometry):
         """A polygon or multipolygon's rings as flat [x, y, x, y, …] lists in the grid."""
@@ -114,6 +132,7 @@ def main():
         cities.append({
             "name": name,
             "rings": rings_of(simple),
+            "fine": fine_rings(place),
             "label": list(grid(pole.x / mid_cos, pole.y)),
             # The largest part's width in grid units, so labels show once it's wide enough on screen.
             "width": round((max_x - min_x) / (lon1 - lon0) * GRID),
@@ -129,6 +148,9 @@ def main():
         "hillshade": hillshade,
     }
     (OUT / "map.json").write_text(json.dumps(out, separators=(",", ":")))
+    fine = {"scale": FINE, "county": fine_rings(county), "cities": [c["fine"] for c in cities]}
+    (OUT / "outlines.json").write_text(json.dumps(fine, separators=(",", ":")))
+    print(f"outlines.json: {(OUT / 'outlines.json').stat().st_size / 1e3:.0f} kB")
     points = sum(len(r) // 2 for c in out["cities"] for r in c["rings"]) + sum(len(r) // 2 for r in out["county"])
     print(f"map.json: {len(cities)} cities, {points} outline points, "
           f"{(OUT / 'map.json').stat().st_size / 1e3:.0f} kB")

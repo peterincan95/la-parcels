@@ -3,12 +3,24 @@ import { VARIABLES, type Parcels, type VariableKey } from "./data";
 import { formatExact } from "./selection";
 import { COPY } from "./strings.js";
 
+/** The clicked parcel. */
+export interface Selection {
+  /** The parcel the popup lists. */
+  parcel: number;
+  /** Every parcel shown on the same lot (condo units, say), highest value first. */
+  units: number[];
+  /** The spot clicked on the lot, as shares of the data, or null for a point. */
+  anchor: [number, number] | null;
+}
+
 interface Props {
   parcels: Parcels;
-  /** The clicked parcel's index, or null when the popup is closed. */
-  parcel: number | null;
+  /** Null when the popup is closed. */
+  selection: Selection | null;
   /** The variable the map shows, marked in the list. */
   variable: VariableKey;
+  /** Moves to another parcel of the lot. */
+  onStep: (parcel: number) => void;
   onClose: () => void;
 }
 
@@ -17,10 +29,14 @@ interface Props {
  * when closed) so the map can position it by ref as the view moves.
  */
 export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopup(
-  { parcels, parcel, variable, onClose },
+  { parcels, selection, variable, onStep, onClose },
   ref,
 ) {
   const { meta } = parcels;
+  const parcel = selection?.parcel ?? null;
+  const units = selection?.units ?? [];
+  const unit = parcel === null ? 0 : units.indexOf(parcel);
+  const step = (by: number) => onStep(units[(unit + by + units.length) % units.length]!);
   let useCode = "";
   let city = "";
   if (parcel !== null) {
@@ -53,6 +69,19 @@ export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopu
               </svg>
             </button>
           </div>
+          {units.length > 1 && (
+            <div className="parcel-units">
+              <button type="button" aria-label={COPY.popup.previousUnit} title={COPY.popup.previousUnit} onClick={() => step(-1)}>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
+              </button>
+              <span aria-live="polite">
+                {COPY.popup.unitCount.replace("{index}", (unit + 1).toLocaleString("en-US")).replace("{count}", units.length.toLocaleString("en-US"))}
+              </span>
+              <button type="button" aria-label={COPY.popup.nextUnit} title={COPY.popup.nextUnit} onClick={() => step(1)}>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
+              </button>
+            </div>
+          )}
           <dl className="parcel-values">
             {VARIABLES.map((key) => {
               const value = parcels.values[key][parcel]!;

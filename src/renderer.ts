@@ -2,15 +2,39 @@
  * WebGL2 point map. Each parcel is a translucent point coloured by the chosen
  * variable. Points are drawn in order of value, lowest first, so the highest
  * values sit on top wherever points overlap, and overlapping points blend.
+ * Zoomed in, the points fade into the parcels' lot polygons (lots.ts, lotLayer.ts).
  * Under them is a hillshade clipped to the county, blended between three
  * resolutions as the map zooms.
  */
 import { CONFIG } from "./config.js";
 import { COLORMAPS } from "./colormaps.js";
+import { compile, createPass, type Pass } from "./gl";
+import { LotLayer } from "./lotLayer";
+import { isShown, type Box, type Lots, type LotTile } from "./lots";
+import { Picker } from "./picker";
 import { TYPE_CLASSES } from "./typeClasses";
 import { VARIABLES, isClassed, type HillshadeInfo, type Parcels, type Roads, type VariableKey } from "./data";
 import type { Scale } from "./selection";
 import { USER } from "./userSettings";
+
+/**
+ * From this scale in (metres per CSS px) only the points near the view are drawn, rather
+ * than handing all 2.4 million to the GPU each frame.
+ */
+const NEAR_SCALE = 5;
+/** How far past the view the near points reach, as a share of it, so small pans reuse them. */
+const NEAR_MARGIN = 0.25;
+/** How long a lot tile takes to fade in once it arrives. */
+const TILE_FADE_MS = 250;
+
+/** The points near the view, in three runs of one index buffer, each lowest value first. */
+interface NearPoints {
+  state: MapState;
+  box: Box;
+  lotsVersion: number;
+  /** Parcels whose lots are on the map, parcels whose lots aren't yet, and parcels with no lot. */
+  counts: [number, number, number];
+}
 
 export interface Camera {
   zoom: number;
@@ -218,19 +242,6 @@ interface Target {
   height: number;
 }
 
-interface Pass {
-  program: WebGLProgram;
-  uniforms: Record<string, WebGLUniformLocation | null>;
-}
-
-function compile(gl: WebGL2RenderingContext, type: number, source: string) {
-  const shader = gl.createShader(type)!;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "");
-  return shader;
-}
-
 interface VariableStyle {
   colormap: string;
   reverseColormap: boolean;
@@ -266,6 +277,10 @@ function cssColorToRgb(color: string) {
   colorCanvas.fillRect(0, 0, 1, 1);
   return [...colorCanvas.getImageData(0, 0, 1, 1).data.slice(0, 3)];
 }
+
+/** 0 at `from` metres per CSS px and further out, 1 at `to` and further in, even in scale between. */
+const fadeIn = (metresPerPixel: number, from: number, to: number) =>
+  from <= to ? Number(metresPerPixel <= to) : Math.min(1, Math.max(0, Math.log(from / metresPerPixel) / Math.log(from / to)));
 
 export const pointSize = () => USER.pointSize ?? CONFIG.pointSize;
 export const pointOpacity = () => USER.pointOpacity ?? CONFIG.pointOpacity;
@@ -316,6 +331,13 @@ export class Renderer {
   private frame = 0;
   private dataAspect: number;
   private hillInfo: HillshadeInfo | null = null;
+  private lots: Lots | null = null;
+  private lotLayer: LotLayer | null = null;
+  /** Runs when a tile's lots have faded in and can be picked. */
+  onLotsReady = () => {};
+  private near: NearPoints | null = null;
+  private nearBuffer: WebGLBuffer;
+  private pickerCache: Picker | null = null;
   /** Each hillshade level's texture, coarse to fine as hillInfo lists them, once loaded. */
   private hillTextures: (WebGLTexture | null)[] = [];
   private maskTexture: WebGLTexture | null = null;
@@ -335,14 +357,7 @@ export class Renderer {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "");
     this.program = program;
     gl.useProgram(program);
-    const pass = (fragment: string, names: string[]): Pass => {
-      const p = gl.createProgram()!;
-      gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, FULLSCREEN_VERTEX));
-      gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fragment));
-      gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "");
-      return { program: p, uniforms: Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) };
-    };
+    const pass = (fragment: string, names: string[]) => createPass(gl, FULLSCREEN_VERTEX, fragment, names);
     this.downsample = pass(DOWNSAMPLE_FRAGMENT, ["u_source", "u_texel"]);
     this.blur = pass(BLUR_FRAGMENT, ["u_source", "u_step"]);
     this.composite = pass(COMPOSITE_FRAGMENT, [
@@ -351,18 +366,9 @@ export class Renderer {
       "u_center", "u_scale", "u_flat", "u_ground", "u_shadow", "u_highlight", "u_relief", "u_hillOpacity",
       "u_roads",
     ]);
-    {
-      const p = gl.createProgram()!;
-      gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, ROAD_VERTEX));
-      gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, ROAD_FRAGMENT));
-      gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "");
-      this.roadProgram = {
-        program: p,
-        uniforms: Object.fromEntries(["u_center", "u_scale", "u_brightness", "u_viewport", "u_halfWidth"].map((n) => [n, gl.getUniformLocation(p, n)])),
-      };
-    }
+    this.roadProgram = createPass(gl, ROAD_VERTEX, ROAD_FRAGMENT, ["u_center", "u_scale", "u_brightness", "u_viewport", "u_halfWidth"]);
     this.emptyVao = gl.createVertexArray()!;
+    this.nearBuffer = gl.createBuffer()!;
     this.pointsVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.pointsVao);
 
@@ -503,6 +509,33 @@ export class Renderer {
     return ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
   }
 
+  /** The grid over the parcels, for picking and for the points near the view; made when first needed. */
+  get picker() {
+    return (this.pickerCache ??= new Picker(this.parcels));
+  }
+
+  setLots(lots: Lots) {
+    this.lots = lots;
+    this.lotLayer = new LotLayer(this.gl, lots);
+    this.requestRender();
+  }
+
+  /**
+   * How far the map has gone from points to lots at this scale, 0–1 (CONFIG.lotsFadeFrom,
+   * lotsFadeTo). It stays with points and streets until some lots have loaded.
+   */
+  lotsShown() {
+    return this.lots?.tiles.size ? fadeIn(this.metresPerPixel(), CONFIG.lotsFadeFrom, CONFIG.lotsFadeTo) : 0;
+  }
+
+  /** The part of the data on screen, as shares, with a margin as a share of the view. */
+  private viewBox(margin = 0): Box {
+    const { x, y, zoom } = this.camera;
+    const halfX = (0.5 + margin) / (this.fill[0] * zoom);
+    const halfY = (0.5 + margin) / (this.fill[1] * zoom);
+    return [x - halfX, y - halfY, x + halfX, y + halfY];
+  }
+
   /** Turns each road's run of vertices into separate segments, so one call draws a tier. */
   setRoads(roads: Roads) {
     const { gl } = this;
@@ -550,11 +583,7 @@ export class Renderer {
   /** How much of each road tier shows at this scale, 0–1 (CONFIG.roadTiers). */
   roadTiersShown() {
     const metresPerPixel = this.metresPerPixel();
-    return Object.values(CONFIG.roadTiers).map(({ fadeFrom, fadeTo }) =>
-      fadeFrom <= fadeTo
-        ? Number(metresPerPixel <= fadeTo)
-        : Math.min(1, Math.max(0, Math.log(fadeFrom / metresPerPixel) / Math.log(fadeFrom / fadeTo))),
-    );
+    return Object.values(CONFIG.roadTiers).map(({ fadeFrom, fadeTo }) => fadeIn(metresPerPixel, fadeFrom, fadeTo));
   }
 
   /** Draws the roads into their own target, which the composite lays over the map where it's darker. */
@@ -564,7 +593,9 @@ export class Renderer {
     gl.viewport(0, 0, targets.roads.width, targets.roads.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!roadLines || !(USER.roads ?? true)) return;
+    // Between lots, the streets show for themselves, so their lines go as the lots come in.
+    const left = 1 - this.lotsShown();
+    if (!roadLines || !(USER.roads ?? true) || left === 0) return;
     gl.useProgram(roadProgram.program);
     gl.uniform2f(roadProgram.uniforms.u_viewport!, targets.roads.width, targets.roads.height);
     gl.uniform2f(roadProgram.uniforms.u_center!, camera.x, camera.y);
@@ -572,7 +603,7 @@ export class Renderer {
     gl.enable(gl.BLEND);
     // Where roads cross, the brighter one shows rather than the two adding up.
     gl.blendEquation(gl.MAX);
-    const shown = this.roadTiersShown();
+    const shown = this.roadTiersShown().map((share) => share * left);
     const ratio = window.devicePixelRatio || 1;
     Object.values(CONFIG.roadTiers).forEach(({ brightness, width }, tier) => {
       const lines = roadLines.tiers[tier];
@@ -690,6 +721,7 @@ export class Renderer {
   private prepareOrders() {
     const next = VARIABLES.find((key) => !this.orderBuffers[key]);
     if (!next) return;
+    void this.picker; // so the first zoom in doesn't wait for it
     const idle = window.requestIdleCallback ?? ((fn: () => void) => setTimeout(fn, 200));
     idle(() => {
       this.orderBuffer(next);
@@ -707,7 +739,7 @@ export class Renderer {
     // Transparent, so the composite can put the points over the hillshade.
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (state) this.drawPoints(state, camera);
+    if (state) this.drawParcels(state, camera, targets.scene);
     this.drawRoads(targets);
     this.drawGlow(targets, [r!, g!, b!]);
     if (state && !this.isPreparing) {
@@ -716,7 +748,87 @@ export class Renderer {
     }
   }
 
-  private drawPoints(state: MapState, camera: Camera) {
+  /** The points, and zoomed in the lots over them. */
+  private drawParcels(state: MapState, camera: Camera, scene: Target) {
+    const { gl, lots, lotLayer } = this;
+    const metresPerPixel = this.metresPerPixel();
+    if (metresPerPixel > NEAR_SCALE) {
+      this.near = null;
+      return this.drawPoints(state, camera, this.orderBuffer(state.variable), [{ first: 0, count: this.parcels.meta.count, opacity: 1 }]);
+    }
+
+    const shown = this.lotsShown();
+    let tiles: { tile: LotTile; shown: number }[] = [];
+    if (lots && metresPerPixel <= CONFIG.lotsLoadFrom) {
+      const now = performance.now();
+      tiles = lots.update(this.viewBox()).map((tile) => {
+        const arrived = Math.min(1, (now - tile.arrived) / TILE_FADE_MS);
+        if (arrived < 1) this.requestRender();
+        else if (!tile.isReady) {
+          lots.markReady(tile);
+          this.onLotsReady();
+        }
+        return { tile, shown: arrived * shown };
+      });
+    }
+
+    const [covered, waiting, loose] = this.nearPoints(state).counts;
+    this.drawPoints(state, camera, this.nearBuffer, [
+      { first: 0, count: covered, opacity: 1 - shown },
+      { first: covered, count: waiting, opacity: 1 },
+    ]);
+    if (lotLayer && shown > 0) {
+      const style = variableStyle(state.variable);
+      const ratio = window.devicePixelRatio || 1;
+      lotLayer.draw(
+        tiles, state, this.parcels.values[state.variable], camera,
+        [2 * this.fill[0] * camera.zoom, 2 * this.fill[1] * camera.zoom],
+        [scene.width, scene.height],
+        {
+          isLog: style.scale === "log",
+          ramp: [style.rampMin, style.rampMax],
+          colorUnit: 4,
+          opacity: CONFIG.lotOpacity,
+          gapWidth: CONFIG.lotGapWidth * ratio,
+          gapOpacity: fadeIn(metresPerPixel, CONFIG.lotGapFadeFrom, CONFIG.lotGapFadeTo),
+        },
+      );
+    }
+    // Parcels with no lot sit on top, so the lots around them can't hide them.
+    if (loose) this.drawPoints(state, camera, this.nearBuffer, [{ first: covered + waiting, count: loose, opacity: 1 }]);
+    gl.bindVertexArray(this.pointsVao);
+  }
+
+  /** Gathers the shown parcels around the view, unless the last ones still do. */
+  private nearPoints(state: MapState): NearPoints {
+    const { gl, lots, near } = this;
+    const view = this.viewBox();
+    const lotsVersion = lots?.version ?? 0;
+    if (
+      near && near.state === state && near.lotsVersion === lotsVersion &&
+      near.box[0] <= view[0] && near.box[1] <= view[1] && near.box[2] >= view[2] && near.box[3] >= view[3] &&
+      near.box[2] - near.box[0] < 4 * (view[2] - view[0])
+    ) return near;
+    const box = this.viewBox(NEAR_MARGIN);
+    const found = this.picker.within(box).filter((i) => isShown(this.parcels, state, i));
+    const values = this.parcels.values[state.variable];
+    // As in orderBuffer: a number that sorts by value and keeps the parcel's index.
+    const scale = values instanceof Float32Array ? 1000 : 1;
+    const keys = Float64Array.from(found, (i) => Math.round(values[i]! * scale) * 4194304 + i).sort();
+    const runs: number[][] = [[], [], []];
+    for (const key of keys) {
+      const i = key % 4194304;
+      runs[lots?.covered[i] ? 0 : lots?.loose[i] ? 2 : 1]!.push(i);
+    }
+    gl.bindVertexArray(this.pointsVao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.nearBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from(runs.flat()), gl.DYNAMIC_DRAW);
+    const counts = runs.map((run) => run.length) as [number, number, number];
+    return (this.near = { state, box, lotsVersion, counts });
+  }
+
+  /** Draws runs of an index buffer as points. */
+  private drawPoints(state: MapState, camera: Camera, order: WebGLBuffer, runs: { first: number; count: number; opacity: number }[]) {
     const { gl } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.pointsVao);
@@ -741,7 +853,6 @@ export class Renderer {
     gl.uniform2f(this.uniform("u_center"), camera.x, camera.y);
     gl.uniform2f(this.uniform("u_scale"), 2 * this.fill[0] * camera.zoom, 2 * this.fill[1] * camera.zoom);
     gl.uniform1f(this.uniform("u_pointSize"), Math.max(1, deviceSize));
-    gl.uniform1f(this.uniform("u_opacity"), pointOpacity() * coverage);
     gl.uniform1i(this.uniform("u_round"), size >= CONFIG.roundPointsFrom ? 1 : 0);
     gl.uniform1i(this.uniform("u_log"), style.scale === "log" ? 1 : 0);
     gl.uniform2f(this.uniform("u_ramp"), style.rampMin, style.rampMax);
@@ -753,8 +864,12 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.useTexture);
     gl.uniform1i(this.uniform("u_colors"), 4);
     gl.uniform1i(this.uniform("u_uses"), 5);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.orderBuffer(state.variable));
-    gl.drawElements(gl.POINTS, this.parcels.meta.count, gl.UNSIGNED_INT, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order);
+    for (const { first, count, opacity } of runs) {
+      if (!count || opacity <= 0) continue;
+      gl.uniform1f(this.uniform("u_opacity"), pointOpacity() * coverage * opacity);
+      gl.drawElements(gl.POINTS, count, gl.UNSIGNED_INT, first * 4);
+    }
   }
 
   private drawGlow(targets: NonNullable<Renderer["targets"]>, background: number[]) {
@@ -785,6 +900,8 @@ export class Renderer {
       run(main);
     };
     const glowing = CONFIG.glowNear > 0 || CONFIG.glowFar > 0;
+    // Filled lots are far brighter than points, so they take less glow to keep their colours true.
+    const glow = 1 + (CONFIG.lotGlow - 1) * this.lotsShown();
     if (glowing) {
       shrink(targets.scene, targets.nearA);
       shrink(targets.nearA, targets.farA);
@@ -804,8 +921,8 @@ export class Renderer {
     gl.uniform1i(composite.uniforms.u_roads!, 9);
     gl.uniform1i(composite.uniforms.u_near!, 1);
     gl.uniform1i(composite.uniforms.u_far!, 2);
-    gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear : 0);
-    gl.uniform1f(composite.uniforms.u_farGlow!, glowing ? CONFIG.glowFar : 0);
+    gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear * glow : 0);
+    gl.uniform1f(composite.uniforms.u_farGlow!, glowing ? CONFIG.glowFar * glow : 0);
     gl.uniform3f(composite.uniforms.u_background!, background[0]!, background[1]!, background[2]!);
     const weights = this.hillWeights();
     gl.uniform1i(composite.uniforms.u_hasHill!, weights ? 1 : 0);
