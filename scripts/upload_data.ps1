@@ -5,8 +5,8 @@
 # cached for a year, so after changing the data, upload to a new folder and point
 # VITE_DATA_URL in .github/workflows/deploy-pages.yml at it.
 #
-# lots.bin goes up as it is: its tiles are already compressed, and the app asks for byte
-# ranges of it, which wouldn't line up with a gzipped copy.
+# lots.bin, addresses.bin and streets.bin go up as they are: their tiles and blocks are already compressed,
+# and the app asks for byte ranges of them, which wouldn't line up with gzipped copies.
 #
 # Needs a one-time `npx wrangler login`. Run from the repo root:
 #   .\scripts\upload_data.ps1 -Bucket la-parcels-data -Version 2026-12
@@ -28,7 +28,7 @@ foreach ($file in Get-ChildItem $source -File) {
   $type = $types[$file.Extension]
   if (-not $type) { throw "No content type for $($file.Name)" }
 
-  if ($file.Name -eq "lots.bin") {
+  if ($file.Name -in "lots.bin", "addresses.bin", "streets.bin") {
     $size = [math]::Round($file.Length / 1MB, 1)
     Write-Host "Uploading $($file.Name) ($size MB, as it is) to $Bucket/$Version/"
     npx wrangler r2 object put "$Bucket/$Version/$($file.Name)" --file $file.FullName --remote `

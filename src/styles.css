@@ -64,12 +64,14 @@ body,
   display: flex;
   flex-wrap: wrap;
   gap: 8px 32px;
-  align-items: center;
+  align-items: flex-start;
   padding: 20px 32px 8px;
 }
 
-
+/* The headline wraps within its own room, so the search keeps its place at the right. */
 .headline {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px 22px;
@@ -79,6 +81,95 @@ body,
   font-size: 26px;
   font-weight: 700;
   line-height: 1.2;
+}
+
+/* Address search, at the header's right */
+
+.address-search {
+  position: relative;
+  flex: none;
+  width: 280px;
+}
+
+.address-search > svg {
+  position: absolute;
+  top: 12px;
+  left: 13px;
+  width: 16px;
+  height: 16px;
+  fill: var(--text-soft);
+  pointer-events: none;
+}
+
+.address-search input {
+  display: block;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px 0 38px;
+  border: 1px solid #666;
+  border-radius: 20px;
+  color: var(--text);
+  color-scheme: dark;
+  font: 400 15px var(--font);
+  background: none;
+  appearance: none;
+}
+
+.address-search input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.address-search input:hover {
+  border-color: var(--text-soft);
+}
+
+.address-search input:focus {
+  border-color: var(--text);
+  outline: 1px solid var(--text);
+  background: var(--panel);
+}
+
+.address-results {
+  position: absolute;
+  z-index: 4;
+  top: 46px;
+  right: 0;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  border-radius: 10px;
+  color: var(--text-soft);
+  font-size: 15px;
+  background: var(--menu);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 60%);
+}
+
+.address-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.address-results li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+
+.address-results li[aria-selected="true"] {
+  color: var(--text);
+  background: var(--menu-active);
+}
+
+.address-city {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 13px;
 }
 
 /* Filter button: a funnel, filled while a filter is on */
@@ -98,11 +189,11 @@ body,
 }
 
 .filter-button svg {
-  width: 22px;
-  height: 30px;
+  width: 27px;
+  height: 24px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.25;
   stroke-linejoin: round;
 }
 
@@ -125,7 +216,7 @@ body,
   z-index: 3;
   top: var(--panel-top, 80px);
   left: var(--panel-left, 16px);
-  width: min(680px, calc(100vw - 32px));
+  width: min(520px, calc(100vw - 32px));
   border-radius: 14px;
   background: var(--panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 60%);
@@ -144,8 +235,8 @@ body,
 }
 
 .filter-popover {
-  min-height: 150px;
-  padding: 20px 36px 16px;
+  min-height: 136px;
+  padding: 16px 32px 10px;
 }
 
 .filter-plot {
@@ -166,7 +257,7 @@ body,
 .filter-bars {
   display: flex;
   align-items: flex-end;
-  height: 100px;
+  height: 76px;
 }
 
 .filter-bar {
@@ -231,7 +322,7 @@ body,
   border: 1px solid transparent;
   border-radius: 4px;
   color: var(--text);
-  font: 700 16px var(--font);
+  font: 700 15px var(--font);
   text-align: center;
   background: none;
   transform: translateX(-50%);
@@ -477,6 +568,7 @@ body,
 
 .map {
   position: relative;
+  isolation: isolate; /* what floats on the map stays under the header's menus and search results */
   min-height: 0;
   overflow: hidden;
   touch-action: none;
@@ -680,6 +772,13 @@ body,
   line-height: 1.3;
 }
 
+.parcel-address {
+  margin: 3px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
 .parcel-city {
   margin: 2px 0 0;
   color: var(--text-muted);
@@ -790,18 +889,52 @@ body,
   text-align: right;
 }
 
-/* Legend */
+/* Bottom left of the map: the scale bar, then the legend */
 
-.legend {
+.map-key {
   position: absolute;
   bottom: 24px;
   left: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+/* Scale bar: its line starts level with the legend's ramp. */
+
+.scale-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 12px 5px 18px;
+  border-radius: 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  background: rgb(0 0 0 / 70%);
+}
+
+.scale-bar-line {
+  box-sizing: border-box;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px;
+}
+
+.scale-bar-label {
+  white-space: nowrap;
+}
+
+/* Legend */
+
+.legend {
   width: 300px;
   margin: 0;
   padding: 12px 18px 8px;
   border-radius: 10px;
   background: rgb(0 0 0 / 70%);
-  pointer-events: none;
 }
 
 .legend-title {
@@ -1145,9 +1278,53 @@ body,
     font-size: 26px;
   }
 
-  .legend {
+  /* On phones the search is a round button that opens across the header. */
+  .headline {
+    padding-right: 48px;
+  }
+
+  .address-search {
+    position: absolute;
+    z-index: 1;
+    top: 10px;
+    right: 16px;
+    width: 40px;
+  }
+
+  .address-search:focus-within {
+    left: 16px;
+    width: auto;
+  }
+
+  .address-search:not(:focus-within) input {
+    padding: 0;
+    color: transparent;
+    cursor: pointer;
+  }
+
+  .address-search:not(:focus-within) input::placeholder {
+    color: transparent;
+  }
+
+  .address-search:not(:focus-within) input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .address-search input {
+    font-size: 16px;
+    background: var(--background);
+  }
+
+  .address-results {
+    width: 100%;
+  }
+
+  .map-key {
     bottom: 50px;
     left: 12px;
+  }
+
+  .legend {
     width: min(260px, calc(100vw - 24px));
   }
 
