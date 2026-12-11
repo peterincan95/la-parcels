@@ -27,7 +27,7 @@ interface Props {
 }
 
 /**
- * Every variable for one parcel, under its use code and city. Always rendered (hidden
+ * Every variable for one parcel, under its address, city and use code. Always rendered (hidden
  * when closed) so the map can position it by ref as the view moves.
  */
 export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopup(
@@ -55,17 +55,17 @@ export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopu
       className={parcel === null ? "parcel-popup" : "parcel-popup shown"}
       ref={ref}
       role="dialog"
-      aria-label={useCode}
+      aria-label={address || useCode}
       aria-hidden={parcel === null}
     >
       {parcel !== null && (
         <>
           <div className="parcel-head">
             <div>
+              {/* Its line is held while it loads, so the popup doesn't jump. With no address, the city leads. */}
+              <p className="parcel-title">{address === "" ? city : (address ?? "\u00a0")}</p>
+              {address !== "" && <p className="parcel-city">{city}</p>}
               <p className="parcel-use">{useCode || COPY.useMenu.blank}</p>
-              {/* Its line is held while it loads, so the popup doesn't jump. */}
-              {address !== "" && <p className="parcel-address">{address ?? "\u00a0"}</p>}
-              <p className="parcel-city">{city}</p>
             </div>
             <button type="button" className="parcel-close" aria-label={COPY.popup.close} title={COPY.popup.close} onClick={onClose}>
               <svg viewBox="0 0 16 16" aria-hidden="true">
