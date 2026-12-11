@@ -133,15 +133,54 @@ export function cityExtent(parcels: Parcels, city: number): [number, number, num
   return [at(sortedX, 0.002), at(sortedY, 0.002), at(sortedX, 0.998), at(sortedY, 0.998)];
 }
 
+/** Enough values to place a ramp's ends without sorting millions. */
+const RAMP_SAMPLE = 200_000;
+
+/**
+ * The values at a ramp's ends for the picked parcels: their values above 0, leaving out
+ * `trim` of them at each end, rounded outwards to readable numbers. Null if they're all alike.
+ */
+export function rampRange(
+  parcels: Parcels,
+  variable: VariableKey,
+  mask: Uint8Array,
+  city: number,
+  trim: number,
+): [number, number] | null {
+  const values = parcels.values[variable];
+  const { use, city: cities } = parcels;
+  const picked = new Float64Array(values.length);
+  let count = 0;
+  for (let i = 0; i < values.length; i++) {
+    if (values[i]! > 0 && mask[use[i]!] === 1 && (city === ALL_CITIES || cities[i] === city)) picked[count++] = values[i]!;
+  }
+  if (!count) return null;
+  const stride = Math.ceil(count / RAMP_SAMPLE);
+  const sorted = new Float64Array(Math.ceil(count / stride));
+  for (let k = 0; k < sorted.length; k++) sorted[k] = picked[k * stride]!;
+  sorted.sort();
+  let low = sorted[Math.floor(trim * (sorted.length - 1))]!;
+  let high = sorted[Math.ceil((1 - trim) * (sorted.length - 1))]!;
+  // Where nearly every value is the same (units, say), the few others are the range.
+  if (low === high) [low, high] = [sorted[0]!, sorted.at(-1)!];
+  if (low === high) return null;
+  const isWhole = variable === "year" || variable === "units";
+  const step = (v: number) => (isWhole ? 1 : 10 ** (Math.floor(Math.log10(v)) - 1));
+  return [Math.floor(low / step(low)) * step(low), Math.ceil(high / step(high)) * step(high)];
+}
+
 export interface Histogram {
-  /** The smallest and largest value above 0 among the picked parcels. */
+  /** The smallest and largest value above 0 among the parcels the slider spans. */
   min: number;
   max: number;
   bins: number[];
   scale: Scale;
 }
 
-/** The picked parcels' values above 0, binned evenly on the variable's scale. */
+/**
+ * The picked parcels' values above 0, binned evenly on the variable's scale. The bins span
+ * the picked parcels' values, or the whole county's.
+ */
 export function histogram(
   parcels: Parcels,
   variable: VariableKey,
@@ -149,6 +188,7 @@ export function histogram(
   city: number,
   binCount: number,
   scale: Scale,
+  spansPicked: boolean,
 ): Histogram | null {
   const values = parcels.values[variable];
   const { use, city: cities } = parcels;
@@ -157,8 +197,8 @@ export function histogram(
   let min = Infinity;
   let max = -Infinity;
   for (let i = 0; i < values.length; i++) {
-    if (!picked(i)) continue;
     const v = values[i]!;
+    if (spansPicked ? !picked(i) : v <= 0) continue;
     if (v < min) min = v;
     if (v > max) max = v;
   }

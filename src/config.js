@@ -82,6 +82,10 @@ export const CONFIG = {
     },
   },
 
+  // With "Set range using selected data" on, a ramp leaves this share of the picked parcels past
+  // each of its ends, so a few extreme values don't flatten the rest.
+  selectedRangeTrim: 0.02,
+
   // Points
   pointSize: 0.5, // CSS px at the home view; under a device pixel, points get fainter instead
   pointOpacity: 0.55, // 0–1; each point's own
@@ -145,6 +149,9 @@ export const CONFIG = {
   mapFill: 0.94, // share of the map's width or height the county fills at the home view
   maxZoom: 1000,
   panMomentum: 120, // ms; how long the map glides on after a drag (0 for none). Off for visitors who prefer reduced motion
+
+  searchViewWidth: 300, // metres of ground around an address the search goes to
+  scaleBarMaxWidth: 120, // CSS px; the bar is the longest round distance that fits
 
   // Tooltip
   tooltipMinZoom: 12, // zoom (1 = whole county) from which hovering shows a parcel's value

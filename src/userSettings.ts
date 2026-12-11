@@ -18,6 +18,8 @@ export interface UserSettings {
   cityOutlines?: boolean;
   cityLabels?: boolean;
   roads?: boolean;
+  /** The ramp and the filter slider span the picked use and city, rather than the whole county. Off unless turned on. */
+  selectedRange?: boolean;
   ramps: Partial<Record<VariableKey, RampChoice>>;
 }
 

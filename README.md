@@ -40,6 +40,12 @@ python scripts/prep_lots.py
 writes `lots.bin` (30.5 MB) and `lots.json` (its index): the lot polygons the map swaps points for once zoomed in. It needs `Data/parcel_ains.txt`, which `prep_data.py` writes, so rerun it whenever the parcels change. Lots are simplified to 0.15 m and sorted into 2,805 tiles of about 2 km, none over 71 kB, each compressed on its own so the app can fetch one with a range request. A lot is never cut: it's whole in one tile. The 358k parcels that share stacked polygons become one lot that lists them all. 3,102 parcels have no lot (or one under 100 ft²) and stay points at every zoom. The script's docstring describes the format.
 
 ```powershell
+python scripts/prep_addresses.py
+```
+
+writes `addresses.bin` (8.6 MB) and `addresses.json` (its index): each parcel's street address from the roll, for the popup, in blocks of 1,024 parcels that the app fetches one at a time by range request (about 4 kB each). It also needs `Data/parcel_ains.txt`, so rerun it whenever the parcels change. 92% of parcels have a house number and street, and 3% only a street or rough location; the rest have none. It also writes `streets.bin` (4.6 MB) and `streets.json` (37,331 street names, about 180 kB gzipped) for the address search, which go from a street and house number to its parcels.
+
+```powershell
 python scripts/prep_map.py
 ```
 
@@ -72,8 +78,13 @@ the map's look in `src/config.js` (each variable's colour ramp, scale and ramp e
 - Under the points, a hillshade clipped to the county (greys in `CONFIG.hillshade*`); over them, the county outline, city outlines and city names. The settings panel can turn city outlines and names off.
 - Roads, as in the 311 apps: grey lines (each tier `width` CSS px wide, drawn as thin quads since WebGL lines are 1 pixel) that show where the map is darker than they are, each tier fading in by map scale, with names along them closer in (`CONFIG.roadTiers`). They load after the parcels, and the settings panel can hide them.
 - Picking a city flies the map to its parcels, brightens its outline and name, and fades the other outlines and names (`CONFIG.pickedCity*`, `unpickedOpacity`). Menu and outline names are matched ignoring case and accents. Clearing the pick leaves the view where it is.
+- The scale bar over the legend shows the longest round distance that fits in `CONFIG.scaleBarMaxWidth`: miles, then feet once a mile no longer fits. It's true along the middle of the view.
+- The address search (`src/AddressSearch.tsx`, `src/findAddress.ts`) runs in the browser on the roll's own addresses, so nothing typed is sent anywhere. Street names load when the box is first used, then only the blocks of matching streets. It reads common street-type spellings, a direction, a unit (`#305`) and a trailing city. With no such house number it lists the nearest ones; with no number, streets by city. Choosing an address flies there and opens its popup, whatever the menus and filter show.
+- A clicked parcel's popup gives its address, fetched then (`src/addresses.ts`), with nothing loaded up front.
 - The stats panel (top right) shows how many parcels the map shows and each variable's mean over them, leaving out unknowns. On phones it shows only the count.
-- The filter's histogram covers the picked parcels' values above 0, on the variable's scale. Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
+- The filter's histogram counts the picked parcels' values above 0, on the variable's scale. The slider spans the whole county's values.
+- "Set range using selected data" in the settings panel fits the ranges to the picked use and city instead. The slider then spans their lowest to highest value. The ramp leaves out 2% at each end (`CONFIG.selectedRangeTrim`), so a few extremes don't flatten the rest, and keeps `rampMin` and `rampMax` while nothing is picked.
+- Drag a handle, type a value (`122k`, `1.5M`, `1955`), or double-click the plot to clear it. Switching variables clears the filter.
 
 ## Hosting
 
