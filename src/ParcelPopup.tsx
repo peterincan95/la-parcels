@@ -17,6 +17,8 @@ interface Props {
   parcels: Parcels;
   /** Null when the popup is closed. */
   selection: Selection | null;
+  /** The parcel's address: undefined while it loads, "" if it has none. */
+  address: string | undefined;
   /** The variable the map shows, marked in the list. */
   variable: VariableKey;
   /** Moves to another parcel of the lot. */
@@ -29,7 +31,7 @@ interface Props {
  * when closed) so the map can position it by ref as the view moves.
  */
 export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopup(
-  { parcels, selection, variable, onStep, onClose },
+  { parcels, selection, address, variable, onStep, onClose },
   ref,
 ) {
   const { meta } = parcels;
@@ -61,6 +63,8 @@ export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopu
           <div className="parcel-head">
             <div>
               <p className="parcel-use">{useCode || COPY.useMenu.blank}</p>
+              {/* Its line is held while it loads, so the popup doesn't jump. */}
+              {address !== "" && <p className="parcel-address">{address ?? "\u00a0"}</p>}
               <p className="parcel-city">{city}</p>
             </div>
             <button type="button" className="parcel-close" aria-label={COPY.popup.close} title={COPY.popup.close} onClick={onClose}>

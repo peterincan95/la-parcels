@@ -56,7 +56,7 @@ export interface HillshadeInfo {
   mask: string;
 }
 
-const BASE = import.meta.env.VITE_DATA_URL ?? "data/";
+export const BASE = import.meta.env.VITE_DATA_URL ?? "data/";
 
 /** roads.bin and roads.json (scripts/prep_roads.py), as in the 311 apps' streets. */
 export interface Roads {

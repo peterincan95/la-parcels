@@ -21,6 +21,18 @@ export const COPY = {
     type: "Type",
   },
 
+  // After the variable's name in the legend, in parentheses; "" for none
+  legendUnits: {
+    land: "$",
+    impr: "$",
+    total: "$",
+    year: "",
+    units: "",
+    sqft: "ft²",
+    lot: "acres",
+    ppsf: "$/ft²",
+  },
+
   // Type's classes, as the legend groups them (from Mockups/ZoneClasses.png)
   typeGroups: {
     residential: "Residential",
@@ -65,6 +77,12 @@ export const COPY = {
     search: "Search variables",
   },
 
+  // The address search, top right
+  search: {
+    label: "Search addresses", // also its placeholder
+    failed: "Couldn’t load addresses. Try again.", // when the addresses can't load
+  },
+
   // Shared by the menus
   menu: {
     sortByName: "A–Z",
@@ -94,6 +112,7 @@ export const COPY = {
     cityOutlines: "Municipality outlines",
     cityLabels: "Municipality labels",
     roads: "Roads",
+    selectedRange: "Set range using selected data",
     reset: "Reset to defaults",
   },
 
@@ -105,6 +124,12 @@ export const COPY = {
     unitCount: "{index} / {count}",
     previousUnit: "Previous unit",
     nextUnit: "Next unit",
+  },
+
+  // The scale bar over the color key
+  scale: {
+    miles: "{value} mi",
+    feet: "{value} ft",
   },
 
   // The stats panel, top right of the map: the number of parcels shown (after the filters),

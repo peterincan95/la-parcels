@@ -2,6 +2,9 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
+import { AddressSearch } from "./AddressSearch";
+import type { SearchResult } from "./findAddress";
+import { addressOf, useAddress } from "./addresses";
 import { isClassed, loadImage, loadMap, loadOutlines, loadParcels, loadRoads, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
@@ -22,10 +25,12 @@ import {
   countWhere,
   formatExact,
   histogram,
+  rampRange,
   summarize,
   useMask,
   type UseKey,
 } from "./selection";
+import { ScaleBar, type ScaleBarHandle } from "./ScaleBar";
 import { COPY } from "./strings.js";
 
 const SCREEN_MARGIN = 16;
@@ -87,7 +92,9 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const [selected, setSelected] = useState<Selection | null>(null);
   const selectedRef = useRef<Selection | null>(null);
   selectedRef.current = selected;
+  const address = useAddress(selected?.parcel ?? null);
   const popup = useRef<HTMLDivElement>(null);
+  const scaleBar = useRef<ScaleBarHandle>(null);
   const selectedMarker = useRef<HTMLDivElement>(null);
   // Outlines of the lot under the pointer and the clicked one, once the map shows lots
   const hoverOutline = useRef<SVGPathElement>(null);
@@ -132,10 +139,17 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   );
 
   const style = variableStyle(variable);
+  const usesSelectedRange = USER.selectedRange ?? false;
   const hist = useMemo(
-    () => (isFilterOpen ? histogram(parcels, variable, mask, city, CONFIG.histogramBins, style.scale) : null),
+    () => (isFilterOpen ? histogram(parcels, variable, mask, city, CONFIG.histogramBins, style.scale, usesSelectedRange) : null),
     // version: the bin count and scale come from config
-    [isFilterOpen, parcels, variable, mask, city, style.scale, version],
+    [isFilterOpen, parcels, variable, mask, city, style.scale, usesSelectedRange, version],
+  );
+  // The ramp's ends: CONFIG's (null), or fitted to the picked use and city once there's a pick.
+  const fitsRamp = usesSelectedRange && !isClassed(variable) && (useKey !== ALL_USES || city !== ALL_CITIES);
+  const ramp = useMemo(
+    () => (fitsRamp ? rampRange(parcels, variable, mask, city, CONFIG.selectedRangeTrim) : null),
+    [fitsRamp, parcels, variable, mask, city, CONFIG.selectedRangeTrim],
   );
 
   // The map: one renderer and camera for the component's life.
@@ -193,7 +207,10 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     loadLotIndex().then(
       (index) => {
         if (isGone) return;
-        lots = new Lots(index, parcels, () => r.requestRender());
+        lots = new Lots(index, parcels, () => {
+          r.requestRender();
+          place(); // the clicked parcel's outline may have come
+        });
         r.setLots(lots);
       },
       (e: Error) => console.error(e),
@@ -339,6 +356,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     const camera = new PanZoom(element, -1, CONFIG.maxZoom, (c) => {
       r.camera = c;
       r.requestRender();
+      scaleBar.current?.update(r.metresAcross());
       redrawOverlay();
       update();
       place();
@@ -384,12 +402,12 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
-    r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT] };
+    r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT], ramp };
     pickedCity.current = city === ALL_CITIES ? null : meta.cities[city]!.name;
     r.requestRender();
     drawOverlay.current();
     updateHover.current();
-  }, [variable, mask, city, range, version]);
+  }, [variable, mask, city, range, ramp, version]);
 
   // Place the popup once it has its content (and so its size), and close it with Escape.
   useLayoutEffect(() => {
@@ -401,7 +419,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [selected, variable, version]);
+  }, [selected, address, variable, version]);
 
   // The dev editor (dev server only) edits copy and config, then calls refresh.
   useEffect(() => {
@@ -422,6 +440,8 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.pointSizeMax": { min: 1, max: 40, step: 0.5, unit: "px" },
         "CONFIG.roundPointsFrom": { min: 1, max: 20, step: 0.5, unit: "px" },
         "CONFIG.mapFill": { min: 0.5, max: 1, step: 0.01 },
+        "CONFIG.searchViewWidth": { min: 50, max: 2000, step: 50, unit: "m" },
+        "CONFIG.scaleBarMaxWidth": { min: 40, max: 300, step: 10, unit: "px" },
         "CONFIG.maxZoom": { min: 10, max: 2000, step: 10 },
         "CONFIG.panMomentum": { min: 0, max: 500, step: 10, unit: "ms" },
         "CONFIG.lotsLoadFrom": { min: 0.5, max: 5, step: 0.1, unit: "m/px" },
@@ -432,6 +452,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.lotGapFadeFrom": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
         "CONFIG.lotGapFadeTo": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
         "CONFIG.lotGlow": { min: 0, max: 1, step: 0.05 },
+        "CONFIG.selectedRangeTrim": { min: 0, max: 0.2, step: 0.005 },
         "CONFIG.histogramBins": { min: 10, max: 120, step: 1 },
         "CONFIG.tooltipMinZoom": { min: 1, max: 100, step: 1 },
         "CONFIG.tooltipPickRadius": { min: 2, max: 30, step: 1, unit: "px" },
@@ -483,6 +504,36 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
     setVariable(v);
     setRange(null);
     if (isClassed(v)) setIsFilterOpen(false);
+  };
+
+  /** Goes to a searched address and opens its popup, or shows all of a street. */
+  const goTo = async (result: SearchResult, unit: string | null) => {
+    const found = result.parcels;
+    const spot = (i: number) => [parcels.x[i]! / 65535, parcels.y[i]! / 65535] as const;
+    if (result.kind === "street") {
+      const xs = found.map((i) => spot(i)[0]);
+      const ys = found.map((i) => spot(i)[1]);
+      setSelected(null);
+      panZoom.current?.fitBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+      return;
+    }
+    const values = parcels.values[variable];
+    const units = [...found].sort((a, b) => values[b]! - values[a]!);
+    const [x, y] = spot(units[0]!);
+    const [lon0, lat0, lon1, lat1] = meta.bounds;
+    const half = CONFIG.searchViewWidth / 2 / 111_320;
+    const halfX = half / Math.cos(((lat0 + y * (lat1 - lat0)) * Math.PI) / 180) / (lon1 - lon0);
+    // Wide and flat, so the width decides the zoom
+    panZoom.current?.fitBox(x - halfX, y, x + halfX, y, 1);
+    setSelected({ parcel: units[0]!, units, anchor: null });
+    if (!unit || units.length < 2) return;
+    try {
+      const addresses = await Promise.all(units.map(addressOf));
+      const at = addresses.findIndex((address) => address.endsWith(`#${unit}`));
+      if (at >= 0) setSelected((s) => (s?.units === units ? { ...s, parcel: units[at]! } : s));
+    } catch (error) {
+      console.error(error); // the popup stays on the first unit
+    }
   };
 
   // The filter panel: kept on screen, with its arrow under the button.
@@ -569,11 +620,13 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             aria-expanded={isFilterOpen}
             onClick={() => setIsFilterOpen(!isFilterOpen)}
           >
-            <svg viewBox="0 0 24 32" aria-hidden="true">
-              <path d="M2 3h20l-7 11v15h-6V14z" />
+            {/* "funnel" from Pinhead (pinhead.ink), public domain, with room for its outline */}
+            <svg viewBox="-1 1 17 15" aria-hidden="true">
+              <path d="M0 2L15 2L9 9L9 13L6 15L6 9z" />
             </svg>
           </button>
         </h1>
+        <AddressSearch parcels={parcels} onChoose={goTo} />
       </header>
 
       <div className="map" ref={plot}>
@@ -587,12 +640,15 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         <Settings variable={variable} onChange={() => setVersion((v) => v + 1)} />
         <div className="hover-marker" ref={marker} aria-hidden="true" />
         <div className="hover-marker selected" ref={selectedMarker} aria-hidden="true" />
-        <ParcelPopup ref={popup} parcels={parcels} selection={selected} variable={variable} onStep={(parcel) => setSelected((s) => s && { ...s, parcel })} onClose={() => setSelected(null)} />
+        <ParcelPopup ref={popup} parcels={parcels} selection={selected} address={address} variable={variable} onStep={(parcel) => setSelected((s) => s && { ...s, parcel })} onClose={() => setSelected(null)} />
         <div className="tooltip" ref={tooltip} aria-hidden="true">
           <span className="tooltip-label" />
           <span className="tooltip-value" />
         </div>
-        <Legend variable={variable} key={version} />
+        <div className="map-key">
+          <ScaleBar ref={scaleBar} />
+          <Legend variable={variable} ramp={ramp} key={version} />
+        </div>
         <footer className="credits">
           <p className="credits-byline">{COPY.credits.byline}</p>
           <p className="credits-data">{COPY.credits.data}</p>

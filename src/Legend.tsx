@@ -3,7 +3,7 @@ import { isClassed, type VariableKey } from "./data";
 import { gradientCss, rampColors, variableStyle } from "./renderer";
 import { CONFIG } from "./config.js";
 import { TYPE_CLASSES, type TypeGroup } from "./typeClasses";
-import { formatValue, toT } from "./selection";
+import { formatValue, parseValue, toT, type Scale } from "./selection";
 import { COPY } from "./strings.js";
 
 /** Tick values for a log scale: 1, 10, 100... with 2 and 5 between when there's room. */
@@ -20,11 +20,11 @@ function logTicks(min: number, max: number) {
   return ticks;
 }
 
-/** Tick values for a linear scale, on a round step giving 4–7 ticks. */
-function linearTicks(min: number, max: number) {
+/** Tick values for a linear scale, on a round step giving 4–7 ticks. `least` is the smallest step. */
+function linearTicks(min: number, max: number, least = 0) {
   const rough = (max - min) / 5;
   const power = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => (max - min) / s <= 6)!;
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= least && (max - min) / s <= 6) ?? least;
   const ticks: number[] = [];
   for (let v = Math.ceil(min / step) * step; v <= max; v += step) ticks.push(v);
   return ticks;
@@ -74,14 +74,27 @@ function ClassLegend() {
   );
 }
 
-export function Legend({ variable }: { variable: VariableKey }) {
+/** Round ticks for a ramp's range, however narrow, each one shown exactly by its label. */
+function ticksFor(variable: VariableKey, scale: Scale, min: number, max: number) {
+  const least = variable === "year" || variable === "units" ? 1 : 0;
+  const ticks = scale === "log" ? logTicks(min, max) : [];
+  if (ticks.length >= 3) return ticks;
+  return linearTicks(min, max, least).filter((v) => Math.abs(parseValue(formatValue(variable, v)) - v) <= v * 1e-6);
+}
+
+/** `ramp` is the range fitted to the picked parcels, or null for the variable's own. */
+export function Legend({ variable, ramp }: { variable: VariableKey; ramp: [number, number] | null }) {
   if (isClassed(variable)) return <ClassLegend />;
-  const { scale, rampMin, rampMax } = variableStyle(variable);
-  const ticks = scale === "log" ? logTicks(rampMin, rampMax) : linearTicks(rampMin, rampMax);
+  const style = variableStyle(variable);
+  const { scale } = style;
+  const [rampMin, rampMax] = ramp ?? [style.rampMin, style.rampMax];
+  const ticks = ticksFor(variable, scale, rampMin, rampMax);
+
+  const unit = COPY.legendUnits[variable];
 
   return (
     <figure className="legend" aria-label={COPY.legend}>
-      <figcaption className="legend-title">{COPY.variables[variable]}</figcaption>
+      <figcaption className="legend-title">{COPY.variables[variable]}{unit && ` (${unit})`}</figcaption>
       <div className="legend-bar" style={{ background: gradientCss(rampColors(variable)) }} />
       <div className="legend-ticks">
         {ticks.map((v) => (

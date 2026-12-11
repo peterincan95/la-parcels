@@ -59,6 +59,8 @@ export interface MapState {
   city: number;
   /** Values outside this range are hidden. */
   range: [number, number];
+  /** The values at the ramp's ends, or null for the variable's own in CONFIG. */
+  ramp: [number, number] | null;
 }
 
 const VERTEX = `#version 300 es
@@ -540,6 +542,16 @@ export class Renderer {
     return ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
   }
 
+  /** Metres of ground per CSS pixel across the map at its centre, for the scale bar. */
+  metresAcross() {
+    const [lon0, lat0, lon1, lat1] = this.parcels.meta.bounds;
+    const latitude = ((lat0 + this.camera.y * (lat1 - lat0)) * Math.PI) / 180;
+    // A degree of longitude on the WGS84 ellipsoid
+    const perDegree = 111_412.84 * Math.cos(latitude) - 93.5 * Math.cos(3 * latitude);
+    const cssWidth = this.canvas.width / (window.devicePixelRatio || 1);
+    return ((lon1 - lon0) * perDegree) / (cssWidth * this.fill[0] * this.camera.zoom);
+  }
+
   /** The grid over the parcels, for picking and for the points near the view; made when first needed. */
   get picker() {
     return (this.pickerCache ??= new Picker(this.parcels));
@@ -832,7 +844,7 @@ export class Renderer {
         [scene.width, scene.height],
         {
           isLog: style.scale === "log",
-          ramp: [style.rampMin, style.rampMax],
+          ramp: state.ramp ?? [style.rampMin, style.rampMax],
           colorUnit: 4,
           opacity: CONFIG.lotOpacity,
           gapWidth: CONFIG.lotGapWidth * ratio,
@@ -920,7 +932,7 @@ export class Renderer {
     gl.uniform1f(this.uniform("u_pointSize"), Math.max(1, deviceSize));
     gl.uniform1i(this.uniform("u_round"), size >= CONFIG.roundPointsFrom ? 1 : 0);
     gl.uniform1i(this.uniform("u_log"), style.scale === "log" ? 1 : 0);
-    gl.uniform2f(this.uniform("u_ramp"), style.rampMin, style.rampMax);
+    gl.uniform2f(this.uniform("u_ramp"), ...(state.ramp ?? [style.rampMin, style.rampMax] as const));
     gl.uniform2f(this.uniform("u_range"), state.range[0], state.range[1]);
     gl.uniform1i(this.uniform("u_city"), state.city);
     gl.activeTexture(gl.TEXTURE4);
