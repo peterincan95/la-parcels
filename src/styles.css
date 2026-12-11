@@ -1,5 +1,5 @@
 :root {
-  --background: #000;
+  --background: #1a1a1a;
   --text: #fff;
   --text-soft: #d8d8d8;
   --text-muted: #b4b4b4;
@@ -64,8 +64,8 @@ body,
   display: flex;
   flex-wrap: wrap;
   gap: 8px 32px;
-  align-items: flex-start;
-  padding: 20px 32px 8px;
+  align-items: center;
+  padding: 14px 32px;
 }
 
 /* The headline wraps within its own room, so the search keeps its place at the right. */
@@ -75,7 +75,7 @@ body,
   display: flex;
   flex-wrap: wrap;
   gap: 6px 22px;
-  align-items: baseline;
+  align-items: center;
   margin: 0;
   font-family: var(--headline-font);
   font-size: 26px;
@@ -177,7 +177,6 @@ body,
 .filter-button {
   display: grid;
   place-items: center;
-  align-self: center;
   width: 40px;
   height: 44px;
   padding: 0;
@@ -1270,7 +1269,7 @@ body,
   }
 
   .header {
-    padding: 12px 16px 4px;
+    padding: 8px 16px;
   }
 
   .headline {
@@ -1286,7 +1285,7 @@ body,
   .address-search {
     position: absolute;
     z-index: 1;
-    top: 10px;
+    top: calc(50% - 20px);
     right: 16px;
     width: 40px;
   }
