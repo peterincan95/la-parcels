@@ -107,6 +107,185 @@ export function summarize(
   return { count, means };
 }
 
+/** Buckets the parcels are sorted into by value, for `buildRangeSummarizer`. */
+const SUMMARY_BUCKETS = 4096;
+/** Parcels handled between pauses while it builds. */
+const BUILD_SLICE = 1 << 16;
+
+type Column = Uint32Array | Uint16Array | Float32Array;
+/** The stats for a filter range, from `buildRangeSummarizer`. */
+export type RangeSummarizer = (range: [number, number]) => Summary;
+
+/** Adds one column's known (above 0) values to sums and counts, by slot, for rows from..to. */
+function addColumn(
+  column: Column, rows: Uint32Array, slots: Uint16Array | null, from: number, to: number,
+  sums: Float64Array, counts: Uint32Array, k: number, K: number,
+) {
+  for (let r = from; r < to; r++) {
+    const value = column[rows[r]!]!;
+    if (value > 0) {
+      const at = (slots ? slots[r]! : 0) * K + k;
+      sums[at]! += value;
+      counts[at]!++;
+    }
+  }
+}
+
+/**
+ * Builds `summarize` for any filter range, quick enough to follow a dragged handle. The
+ * picked parcels go into buckets of nearby values, each with its own counts and sums, so a
+ * range adds up whole buckets and looks through only the (at most two) it cuts across.
+ * Building takes a few hundred ms county-wide, so it pauses (yields) every so often and
+ * `runInSlices` spreads it over frames.
+ */
+export function* buildRangeSummarizer(
+  parcels: Parcels, variable: VariableKey, mask: Uint8Array, city: number,
+): Generator<void, RangeSummarizer> {
+  const shown = parcels.values[variable];
+  const { use, city: cityOf } = parcels;
+  const columns = VARIABLES.map((key) => parcels.values[key]);
+  const K = columns.length;
+  const n = shown.length;
+
+  const all = new Uint32Array(n);
+  let total = 0;
+  let least = Infinity;
+  let most = 0;
+  for (let from = 0; from < n; from += BUILD_SLICE) {
+    for (let i = from; i < Math.min(n, from + BUILD_SLICE); i++) {
+      const v = shown[i]!;
+      if (v > 0 && mask[use[i]!] === 1 && (city === ALL_CITIES || cityOf[i] === city)) {
+        all[total++] = i;
+        if (v < least) least = v;
+        if (v > most) most = v;
+      }
+    }
+    yield;
+  }
+  const picked = all.slice(0, total);
+
+  // Bucket edges from a sample's quantiles. Repeated values share an edge, so a common
+  // value (a year, say) gets a bucket of its own that a range takes whole or not at all.
+  const every = Math.max(1, Math.floor(total / (SUMMARY_BUCKETS * 16)));
+  const sorted = new Float64Array(Math.ceil(total / every));
+  for (let r = 0, j = 0; r < total; r += every) sorted[j++] = shown[picked[r]!]!;
+  sorted.sort();
+  const edgeList: number[] = [];
+  for (let b = 1; b < SUMMARY_BUCKETS; b++) {
+    const edge = sorted[Math.floor((b / SUMMARY_BUCKETS) * sorted.length)];
+    if (edge !== undefined && edge !== edgeList.at(-1)) edgeList.push(edge);
+  }
+  const edges = Float64Array.from(edgeList);
+  /** The bucket of a value: how many edges are at or below it. */
+  const bucketOf = (v: number) => {
+    let low = 0;
+    let high = edges.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (edges[mid]! <= v) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+  // A table over the values' logs gives each value a bucket at or near its own, faster
+  // than searching the edges for every parcel.
+  const cells = 1 << 16;
+  const logLeast = Math.log2(least);
+  const perLog = cells / Math.max(Math.log2(most) - logLeast, 1e-9);
+  const firstBucket = new Uint16Array(cells);
+  for (let c = 0; c < cells; c++) firstBucket[c] = bucketOf(2 ** (logLeast + c / perLog));
+  yield;
+
+  const buckets = edges.length + 1;
+  const slots = new Uint16Array(total);
+  const sizes = new Uint32Array(buckets);
+  const lows = new Float64Array(buckets).fill(Infinity);
+  const highs = new Float64Array(buckets).fill(-Infinity);
+  for (let from = 0; from < total; from += BUILD_SLICE) {
+    for (let r = from; r < Math.min(total, from + BUILD_SLICE); r++) {
+      const v = shown[picked[r]!]!;
+      let b = firstBucket[Math.min(cells - 1, Math.max(0, Math.floor((Math.log2(v) - logLeast) * perLog)))]!;
+      while (b > 0 && edges[b - 1]! > v) b--;
+      while (b < edges.length && edges[b]! <= v) b++;
+      slots[r] = b;
+      sizes[b]!++;
+      if (v < lows[b]!) lows[b] = v;
+      if (v > highs[b]!) highs[b] = v;
+    }
+    yield;
+  }
+  const sums = new Float64Array(buckets * K);
+  const counts = new Uint32Array(buckets * K);
+  for (let k = 0; k < K; k++) {
+    for (let from = 0; from < total; from += BUILD_SLICE * 2) {
+      addColumn(columns[k]!, picked, slots, from, Math.min(total, from + BUILD_SLICE * 2), sums, counts, k, K);
+      yield;
+    }
+  }
+
+  const starts = new Uint32Array(buckets + 1);
+  for (let b = 0; b < buckets; b++) starts[b + 1] = starts[b]! + sizes[b]!;
+  const members = new Uint32Array(total);
+  const next = starts.slice(0, buckets);
+  for (let r = 0; r < total; r++) members[next[slots[r]!]!++] = picked[r]!;
+
+  return ([lo, hi]) => {
+    const rangeSums = new Float64Array(K);
+    const rangeCounts = new Uint32Array(K);
+    let count = 0;
+    // The members of the buckets the range cuts across that fall inside it.
+    const cut: number[] = [];
+    for (let b = 0; b < buckets; b++) {
+      if (!sizes[b] || highs[b]! < lo || lows[b]! > hi) continue;
+      if (lows[b]! >= lo && highs[b]! <= hi) {
+        count += sizes[b]!;
+        for (let k = 0; k < K; k++) {
+          rangeSums[k]! += sums[b * K + k]!;
+          rangeCounts[k]! += counts[b * K + k]!;
+        }
+        continue;
+      }
+      for (let m = starts[b]!; m < starts[b + 1]!; m++) {
+        const v = shown[members[m]!]!;
+        if (v >= lo && v <= hi) cut.push(members[m]!);
+      }
+    }
+    count += cut.length;
+    const rows = Uint32Array.from(cut);
+    for (let k = 0; k < K; k++) addColumn(columns[k]!, rows, null, 0, rows.length, rangeSums, rangeCounts, k, K);
+    const means = {} as Record<VariableKey, number>;
+    VARIABLES.forEach((key, k) => (means[key] = rangeCounts[k] ? rangeSums[k]! / rangeCounts[k]! : NaN));
+    return { count, means };
+  };
+}
+
+/**
+ * Runs a generator a few ms at a time, between frames, so the page stays smooth. Resolves
+ * with what it returns; `stop()` abandons it.
+ */
+export function runInSlices<T>(steps: Generator<void, T>, budgetMs = 6) {
+  let isStopped = false;
+  const done = new Promise<T>((resolve) => {
+    const run = () => {
+      if (isStopped) return;
+      const until = performance.now() + budgetMs;
+      for (;;) {
+        const step = steps.next();
+        if (step.done) return resolve(step.value);
+        if (performance.now() > until) break;
+      }
+      setTimeout(run, 0);
+    };
+    setTimeout(run, 0);
+  });
+  return {
+    done,
+    stop: () => {
+      isStopped = true;
+    },
+  };
+}
+
 /** A mean for the stats panel: exact like the tooltip, with units to one decimal. */
 export function formatMean(variable: VariableKey, value: number) {
   if (Number.isNaN(value)) return "–";

@@ -292,20 +292,27 @@ body,
   background: var(--text);
 }
 
+/* A ring of the panel's color sets each handle off from the line. */
 .filter-handle {
   position: absolute;
   top: 1.5px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--text);
+  box-shadow: 0 0 0 3px var(--panel), 0 1px 6px 3px rgb(0 0 0 / 50%);
   transform: translate(-50%, -50%);
   cursor: grab;
+  transition: scale 0.1s;
+}
+
+.filter-handle:hover {
+  scale: 1.15;
 }
 
 .filter-handle:focus-visible {
   outline: 2px solid var(--text);
-  outline-offset: 3px;
+  outline-offset: 5px;
 }
 
 .filter-values {
@@ -316,12 +323,12 @@ body,
 .filter-value {
   position: absolute;
   top: 0;
-  width: 76px;
-  padding: 3px 4px;
+  padding: 3px 6px;
   border: 1px solid transparent;
   border-radius: 4px;
   color: var(--text);
   font: 700 15px var(--font);
+  font-variant-numeric: tabular-nums;
   text-align: center;
   background: none;
   transform: translateX(-50%);
