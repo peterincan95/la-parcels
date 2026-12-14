@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { CONFIG } from "./config.js";
 import type { VariableKey } from "./data";
 import { formatValue, fromT, niceValue, parseValue, toT, type Histogram } from "./selection";
@@ -20,25 +20,23 @@ const HANDLE_GRAB = 12;
 type Drag =
   | { kind: "handle"; handle: 0 | 1 }
   | { kind: "band"; startT: number; loT: number; hiT: number };
-/** The least distance between the two value boxes, as a share of the track. */
-const VALUE_GAP = 0.2;
+/** The least space between the two value boxes, in CSS px. */
+const VALUE_GAP = 6;
+/** How far a value box may reach past the track's ends, in CSS px: within the panel's padding. */
+const VALUE_REACH = 20;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-/** A value box under a handle: shows the value, and takes a typed one on Enter or leaving it. */
-function ValueInput({
-  label,
-  value,
-  variable,
-  left,
-  onCommit,
-}: {
+/**
+ * A value box under a handle: shows the value, and takes a typed one on Enter or leaving it.
+ * As wide as its text; the popover places it.
+ */
+const ValueInput = forwardRef<HTMLInputElement, {
   label: string;
   value: number;
   variable: VariableKey;
-  left: number;
   onCommit: (value: number) => void;
-}) {
+}>(function ValueInput({ label, value, variable, onCommit }, ref) {
   const shown = formatValue(variable, value);
   const [text, setText] = useState(shown);
   const [isEditing, setIsEditing] = useState(false);
@@ -50,13 +48,15 @@ function ValueInput({
     setIsEditing(false);
     const parsed = parseValue(text);
     if (Number.isFinite(parsed)) onCommit(parsed);
-    else setText(shown);
+    // What it shows: the value as committed, which may have been held within the other handle.
+    setText(shown);
   };
 
   return (
     <input
+      ref={ref}
       className="filter-value"
-      style={{ left: `${left * 100}%` }}
+      style={{ width: `calc(${Math.max(text.length, 2)}ch + 14px)` }}
       aria-label={label}
       value={text}
       inputMode="decimal"
@@ -77,11 +77,22 @@ function ValueInput({
       }}
     />
   );
-}
+});
 
 export function FilterPopover({ variable, histogram, range, onChange }: Props) {
   const track = useRef<HTMLDivElement>(null);
   const dragging = useRef<Drag | null>(null);
+  const values = useRef<HTMLDivElement>(null);
+  const loBox = useRef<HTMLInputElement>(null);
+  const hiBox = useRef<HTMLInputElement>(null);
+  /** Places the value boxes, set each render (it needs the handles' places). */
+  const placeBoxes = useRef(() => {});
+  useLayoutEffect(() => placeBoxes.current());
+  useEffect(() => {
+    const observer = new ResizeObserver(() => placeBoxes.current());
+    if (values.current) observer.observe(values.current);
+    return () => observer.disconnect();
+  }, [histogram !== null]);
   if (!histogram) return <div className="filter-popover" />;
 
   const { min, max, bins, scale } = histogram;
@@ -91,11 +102,26 @@ export function FilterPopover({ variable, histogram, range, onChange }: Props) {
   const valueAt = (t: number) => niceValue(variable, fromT(clamp(t, 0, 1), scale, min, max));
   const loT = tOf(lo);
   const hiT = tOf(hi);
-  // The value boxes keep apart when the handles are close.
-  const middle = clamp((loT + hiT) / 2, VALUE_GAP, 1 - VALUE_GAP);
-  const apart = hiT - loT < VALUE_GAP;
-  const loLeft = apart ? middle - VALUE_GAP / 2 : loT;
-  const hiLeft = apart ? middle + VALUE_GAP / 2 : hiT;
+  // Each value box sits under its handle, kept inside the panel. When the boxes would
+  // overlap, they move apart only as far as they need to.
+  placeBoxes.current = () => {
+    if (!values.current || !loBox.current || !hiBox.current) return;
+    const width = values.current.clientWidth;
+    const loWidth = loBox.current.offsetWidth;
+    const hiWidth = hiBox.current.offsetWidth;
+    const lowest = loWidth / 2 - VALUE_REACH;
+    const highest = width + VALUE_REACH - hiWidth / 2;
+    let loAt = clamp(loT * width, lowest, width + VALUE_REACH - loWidth / 2);
+    let hiAt = clamp(hiT * width, hiWidth / 2 - VALUE_REACH, highest);
+    const need = (loWidth + hiWidth) / 2 + VALUE_GAP;
+    if (hiAt - loAt < need) {
+      const middle = clamp((loAt + hiAt) / 2, lowest + need / 2, highest - need / 2);
+      loAt = middle - need / 2;
+      hiAt = middle + need / 2;
+    }
+    loBox.current.style.left = `${loAt}px`;
+    hiBox.current.style.left = `${hiAt}px`;
+  };
 
   /** Hands a new range up, or null once it covers everything again. */
   const set = (low: number, high: number) => {
@@ -226,9 +252,9 @@ export function FilterPopover({ variable, histogram, range, onChange }: Props) {
           {handle(1, hiT, hi)}
         </div>
       </div>
-      <div className="filter-values">
-        <ValueInput label={COPY.filter.min} value={lo} variable={variable} left={loLeft} onCommit={(v) => setHandle(0, v)} />
-        <ValueInput label={COPY.filter.max} value={hi} variable={variable} left={hiLeft} onCommit={(v) => setHandle(1, v)} />
+      <div className="filter-values" ref={values}>
+        <ValueInput ref={loBox} label={COPY.filter.min} value={lo} variable={variable} onCommit={(v) => setHandle(0, v)} />
+        <ValueInput ref={hiBox} label={COPY.filter.max} value={hi} variable={variable} onCommit={(v) => setHandle(1, v)} />
       </div>
     </div>
   );

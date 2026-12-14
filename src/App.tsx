@@ -26,7 +26,10 @@ import {
   formatExact,
   histogram,
   rampRange,
+  buildRangeSummarizer,
+  runInSlices,
   summarize,
+  type RangeSummarizer,
   useMask,
   type UseKey,
 } from "./selection";
@@ -131,11 +134,29 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   );
 
   // The stats panel: how many parcels the map shows, and each variable's mean over them.
-  // Deferred, so dragging the filter stays smooth while it catches up.
-  const deferredRange = useDeferredValue(range);
-  const summary = useMemo(
-    () => summarize(parcels, variable, mask, city, deferredRange),
+  // Counting them all takes ~150 ms, too slow to follow a dragged handle, so while the
+  // filter is open or set, a summarizer that answers any range in under 1 ms is built in the
+  // background. Until it's ready, the count runs deferred, a little behind the handles.
+  const [fast, setFast] = useState<{ key: unknown[]; summarize: RangeSummarizer } | null>(null);
+  const fastKey = [parcels, variable, mask, city];
+  const isFastReady = fast !== null && fast.key.every((part, i) => part === fastKey[i]);
+  const needsFast = isFilterOpen || range !== null;
+  useEffect(() => {
+    if (!needsFast || isFastReady) return;
+    const key = [parcels, variable, mask, city];
+    const build = runInSlices(buildRangeSummarizer(parcels, variable, mask, city));
+    build.done.then((summarize) => setFast({ key, summarize }));
+    return build.stop;
+  }, [needsFast, isFastReady, parcels, variable, mask, city]);
+  const wholeSummary = useMemo(() => summarize(parcels, variable, mask, city, null), [parcels, variable, mask, city]);
+  const deferredRange = useDeferredValue(isFastReady ? null : range);
+  const slowSummary = useMemo(
+    () => (deferredRange ? summarize(parcels, variable, mask, city, deferredRange) : null),
     [parcels, variable, mask, city, deferredRange],
+  );
+  const summary = useMemo(
+    () => (!range ? wholeSummary : isFastReady ? fast!.summarize(range) : (slowSummary ?? wholeSummary)),
+    [range, wholeSummary, isFastReady, fast, slowSummary],
   );
 
   const style = variableStyle(variable);
