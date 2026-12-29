@@ -1,6 +1,9 @@
+import { CONFIG } from "./config";
 import type { Camera } from "./renderer";
 
-export const HOME: Camera = { zoom: 1, x: 0.5, y: 0.5 };
+// The opening view: the county's mainland, without the Channel Islands, as shares of the
+// data [x0, y0, x1, y1] (from the mainland's ring in map.json).
+const HOME_BOX = [0, 0.4456, 1, 1] as const;
 // How far past its edges the data can be panned, as a share of its size.
 const PAN_MARGIN = 0.12;
 
@@ -26,9 +29,6 @@ interface Pointer {
   y: number;
 }
 
-export const isHome = ({ zoom, x, y }: Camera) =>
-  zoom === HOME.zoom && x === HOME.x && y === HOME.y;
-
 const clamp = (value: number, low: number, high: number) =>
   Math.min(high, Math.max(low, value));
 
@@ -37,7 +37,9 @@ const clamp = (value: number, low: number, high: number) =>
  * `x` and `y` are the share of the data at the plot's center.
  */
 export class PanZoom {
-  camera = HOME;
+  camera: Camera = { zoom: 1, x: 0.5, y: 0.5 };
+  /** The camera at the opening view; until it moves, a new layout frames that view again. */
+  private home = this.camera;
   private width = 1;
   private height = 1;
   private fill: readonly [number, number] = [1, 1];
@@ -78,12 +80,13 @@ export class PanZoom {
     this.plot.removeEventListener("pointercancel", this.onPointerEnd);
   }
 
-  /** `fill` is how much of the plot's width and height the data covers at the home view. */
+  /** `fill` is how much of the plot's width and height the data covers at zoom 1. */
   setLayout(width: number, height: number, fill: readonly [number, number]) {
     this.width = width;
     this.height = height;
     this.fill = fill;
-    this.moveTo(this.camera);
+    if (this.camera === this.home) this.goHome();
+    else this.moveTo(this.camera);
   }
 
   /** Panning gives way to drawing a box. */
@@ -103,7 +106,22 @@ export class PanZoom {
   reset() {
     this.stopFlight();
     this.stopGlide();
-    this.moveTo(HOME);
+    this.goHome();
+  }
+
+  private goHome() {
+    this.moveTo(this.framing(...HOME_BOX, CONFIG.mapFill));
+    this.home = this.camera;
+  }
+
+  /** The camera that shows a box of the data, filling `padding` of the plot. */
+  private framing(x0: number, y0: number, x1: number, y1: number, padding: number): Camera {
+    const zoom = clamp(
+      Math.min(padding / (Math.max(x1 - x0, 1e-6) * this.fill[0]), padding / (Math.max(y1 - y0, 1e-6) * this.fill[1])),
+      1,
+      this.maxZoom,
+    );
+    return this.limited({ zoom, x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
   }
 
   /**
@@ -113,13 +131,8 @@ export class PanZoom {
   fitBox(x0: number, y0: number, x1: number, y1: number, padding = 0.8) {
     this.stopFlight();
     this.stopGlide();
-    const zoom = clamp(
-      Math.min(padding / (Math.max(x1 - x0, 1e-6) * this.fill[0]), padding / (Math.max(y1 - y0, 1e-6) * this.fill[1])),
-      1,
-      this.maxZoom,
-    );
     const start = this.camera;
-    const end = this.limited({ zoom, x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
+    const end = this.framing(x0, y0, x1, y1, padding);
     const began = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, (now - began) / FLY_MS);
