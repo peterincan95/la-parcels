@@ -1,11 +1,12 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { animate, type Animation } from "./animate";
 import { ColumnMenu } from "./ColumnMenu";
 import { COLORMAPS } from "./colormaps.js";
 import { CONFIG } from "./config.js";
 import { AddressSearch } from "./AddressSearch";
 import type { SearchResult } from "./findAddress";
 import { addressOf, useAddress } from "./addresses";
-import { isClassed, loadImage, loadMap, loadOutlines, loadParcels, loadRoads, VARIABLES, type MapData, type Parcels, type VariableKey } from "./data";
+import { isClassed, loadImage, loadMap, loadMeta, loadOutlines, loadParcelFile, loadRoads, readParcels, VARIABLES, type Meta, type Parcels, type Roads, type VariableKey } from "./data";
 import { FilterPopover } from "./FilterPopover";
 import { Legend } from "./Legend";
 import { loadLotIndex, Lots, type LotRef } from "./lots";
@@ -40,34 +41,28 @@ const SCREEN_MARGIN = 16;
 const NO_LIMIT = 3.4e38;
 
 export function App() {
-  const [loaded, setLoaded] = useState<{ parcels: Parcels; map: MapData | null } | null>(null);
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
 
   useEffect(() => {
-    // The outlines are small and load alongside; without them the map still works.
-    const map = loadMap().catch((e: Error) => {
+    loadMeta().then(setMeta, (e: Error) => {
       console.error(e);
-      return null;
+      setHasFailed(true);
     });
-    Promise.all([loadParcels(setProgress), map]).then(
-      ([parcels, mapData]) => setLoaded({ parcels, map: mapData }),
-      (e: Error) => {
-        console.error(e);
-        setError(e.message);
-      },
-    );
   }, []);
 
-  if (error) return <p className="status">{COPY.loadError}</p>;
-  if (!loaded) {
-    return <p className="status">{COPY.loading.replace("{percent}", String(Math.floor(progress * 100)))}</p>;
-  }
-  return <ParcelMap parcels={loaded.parcels} map={loaded.map} />;
+  if (hasFailed) return <p className="status">{COPY.loadError}</p>;
+  // meta.json is small, and all the interface needs.
+  return meta && <ParcelMap meta={meta} />;
 }
 
-function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) {
-  const { meta } = parcels;
+/**
+ * The interface and map. They show at once, and fill in as the data comes: the outlines and
+ * roads draw themselves in, and then the parcels fade in.
+ */
+function ParcelMap({ meta }: { meta: Meta }) {
+  const [parcels, setParcels] = useState<Parcels | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
   const [useKey, setUseKey] = useState<UseKey>(ALL_USES);
   const [city, setCity] = useState(ALL_CITIES);
   const [variable, setVariable] = useState<VariableKey>("year");
@@ -81,6 +76,8 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const overlayCanvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<Renderer | null>(null);
   const panZoom = useRef<PanZoom | null>(null);
+  /** Puts the loaded parcels on the map; set by the map effect. */
+  const showParcels = useRef((_: Parcels) => {});
   /** Redraws the outlines and labels; set by the map effect. */
   const drawOverlay = useRef(() => {});
   /** The picked city's name, for the overlay's highlight, or null for the whole county. */
@@ -105,8 +102,8 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   /** Moves the popup and its ring to the clicked parcel; set by the map effect. */
   const placePopup = useRef(() => {});
 
-  const counts = useMemo(() => countTable(parcels), [parcels]);
-  const mask = useMemo(() => useMask(parcels, useKey), [parcels, useKey]);
+  const counts = useMemo(() => parcels && countTable(parcels), [parcels]);
+  const mask = useMemo(() => useMask(meta, useKey), [meta, useKey]);
   const cityCount = meta.cities.length;
 
   // Menus, rebuilt when copy changes.
@@ -116,8 +113,9 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
 
   // Counts of parcels each menu item would show, given the other two menus.
   const useCounts = useMemo(() => {
-    const table = counts[variable];
     const totals = new Map<UseKey, number>();
+    if (!counts) return totals;
+    const table = counts[variable];
     meta.useCodes.combos.forEach((combo, i) => {
       let n = 0;
       if (city === ALL_CITIES) for (let c = 0; c < cityCount; c++) n += table[i * cityCount + c]!;
@@ -129,7 +127,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   }, [counts, variable, city, meta, cityCount]);
   const countOfUse = useCallback((key: UseKey) => useCounts.get(key) ?? 0, [useCounts]);
   const countOfCity = useCallback(
-    (c: number) => countWhere(counts[variable], cityCount, mask, c),
+    (c: number) => (counts ? countWhere(counts[variable], cityCount, mask, c) : 0),
     [counts, variable, cityCount, mask],
   );
 
@@ -142,16 +140,16 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const isFastReady = fast !== null && fast.key.every((part, i) => part === fastKey[i]);
   const needsFast = isFilterOpen || range !== null;
   useEffect(() => {
-    if (!needsFast || isFastReady) return;
+    if (!parcels || !needsFast || isFastReady) return;
     const key = [parcels, variable, mask, city];
     const build = runInSlices(buildRangeSummarizer(parcels, variable, mask, city));
     build.done.then((summarize) => setFast({ key, summarize }));
     return build.stop;
   }, [needsFast, isFastReady, parcels, variable, mask, city]);
-  const wholeSummary = useMemo(() => summarize(parcels, variable, mask, city, null), [parcels, variable, mask, city]);
+  const wholeSummary = useMemo(() => parcels && summarize(parcels, variable, mask, city, null), [parcels, variable, mask, city]);
   const deferredRange = useDeferredValue(isFastReady ? null : range);
   const slowSummary = useMemo(
-    () => (deferredRange ? summarize(parcels, variable, mask, city, deferredRange) : null),
+    () => (parcels && deferredRange ? summarize(parcels, variable, mask, city, deferredRange) : null),
     [parcels, variable, mask, city, deferredRange],
   );
   const summary = useMemo(
@@ -162,80 +160,133 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   const style = variableStyle(variable);
   const usesSelectedRange = USER.selectedRange ?? false;
   const hist = useMemo(
-    () => (isFilterOpen ? histogram(parcels, variable, mask, city, CONFIG.histogramBins, style.scale, usesSelectedRange) : null),
+    () => (parcels && isFilterOpen ? histogram(parcels, variable, mask, city, CONFIG.histogramBins, style.scale, usesSelectedRange) : null),
     // version: the bin count and scale come from config
     [isFilterOpen, parcels, variable, mask, city, style.scale, usesSelectedRange, version],
   );
   // The ramp's ends: CONFIG's (null), or fitted to the picked use and city once there's a pick.
   const fitsRamp = usesSelectedRange && !isClassed(variable) && (useKey !== ALL_USES || city !== ALL_CITIES);
   const ramp = useMemo(
-    () => (fitsRamp ? rampRange(parcels, variable, mask, city, CONFIG.selectedRangeTrim) : null),
+    () => (parcels && fitsRamp ? rampRange(parcels, variable, mask, city, CONFIG.selectedRangeTrim) : null),
     [fitsRamp, parcels, variable, mask, city, CONFIG.selectedRangeTrim],
   );
 
   // The map: one renderer and camera for the component's life.
   useEffect(() => {
-    const r = new Renderer(canvas.current!, parcels);
+    const r = new Renderer(canvas.current!, meta);
     renderer.current = r;
     const element = plot.current!;
     let size = { width: 1, height: 1 };
+    let isGone = false;
+
+    // The outlines and roads each draw in as they arrive. Visitors who prefer reduced motion get them whole.
+    const animations: Animation[] = [];
+    const drawInTime = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : CONFIG.drawInTime);
+    let outlinesDrawn = 0;
+    r.roadsDrawn = 0;
 
     // Hillshade under the points, and outlines and labels over them.
-    if (map) r.setHillshade(map.hillshade, loadImage);
-    const overlay = map ? new MapOverlay(overlayCanvas.current!, map) : null;
+    let overlay: MapOverlay | null = null;
     let overlayFrame = 0;
     const redrawOverlay = () => {
       if (!overlay || overlayFrame) return;
       overlayFrame = requestAnimationFrame(() => {
         overlayFrame = 0;
-        overlay.draw(r.camera, r.fill, {
+        overlay?.draw(r.camera, r.fill, {
           cityLines: USER.cityOutlines ?? true,
           cityLabels: USER.cityLabels ?? true,
           picked: pickedCity.current,
           roads: USER.roads ?? true,
           metresPerPixel: r.metresPerPixel(),
+          outlinesDrawn,
+          roadsDrawn: r.roadsDrawn,
         });
       });
     };
 
-    // Roads load after the parcels and show when they arrive; the map works without them.
-    let isGone = false;
-    loadRoads().then(
-      (roads) => {
+    drawOverlay.current = redrawOverlay;
+
+    // The map works without the outlines, the hillshade or the roads.
+    let roads: Roads | null = null;
+    loadMap().then(
+      (map) => {
         if (isGone) return;
-        r.setRoads(roads);
-        overlay?.setRoads(roads);
-        redrawOverlay();
+        r.hillshadeShown = 0;
+        r.setHillshade(map.hillshade, loadImage, () => {
+          if (isGone) return;
+          animations.push(animate(CONFIG.hillshadeFadeTime, (share) => {
+            r.hillshadeShown = share;
+            r.requestRender();
+          }));
+        });
+        const made = (overlay = new MapOverlay(overlayCanvas.current!, map));
+        made.resize(size.width, size.height, r.fill);
+        if (roads) made.setRoads(roads);
+        animations.push(animate(drawInTime(), (share) => {
+          outlinesDrawn = share;
+          redrawOverlay();
+        }));
+        // The finer outlines only matter zoomed in.
+        loadOutlines().then(
+          (outlines) => {
+            if (isGone) return;
+            made.setOutlines(outlines);
+            redrawOverlay();
+          },
+          (e: Error) => console.error(e),
+        );
       },
       (e: Error) => console.error(e),
     );
-    drawOverlay.current = redrawOverlay;
-
-    // The finer outlines only matter zoomed in.
-    if (overlay) {
-      loadOutlines().then(
-        (outlines) => {
-          if (isGone) return;
-          overlay.setOutlines(outlines);
+    loadRoads().then(
+      (loaded) => {
+        if (isGone) return;
+        roads = loaded;
+        r.setRoads(loaded);
+        overlay?.setRoads(loaded);
+        animations.push(animate(drawInTime(), (share) => {
+          r.roadsDrawn = share;
+          r.requestRender();
           redrawOverlay();
+        }));
+      },
+      (e: Error) => console.error(e),
+    );
+
+    // The parcels wait for animations still running, since unpacking them would hold those up,
+    // but not for long if the page is hidden or slow to draw.
+    loadParcelFile(meta).then(async (file) => {
+      const limit = new Promise((resolve) => setTimeout(resolve, 2 * drawInTime()));
+      await Promise.race([Promise.all(animations.map((a) => a.done)), limit]);
+      if (!isGone) setParcels(readParcels(meta, file));
+    }).catch((e: Error) => {
+      console.error(e);
+      if (!isGone) setHasFailed(true);
+    });
+
+    let lots: Lots | null = null;
+    let values: Parcels["values"] | null = null;
+    showParcels.current = (parcels) => {
+      values = parcels.values;
+      r.parcelsShown = 0;
+      r.setParcels(parcels);
+      animations.push(animate(CONFIG.parcelFadeTime, (share) => {
+        r.parcelsShown = share;
+        r.requestRender();
+      }));
+      // The lots' index and, zoomed in, their tiles; without them parcels stay points.
+      loadLotIndex().then(
+        (index) => {
+          if (isGone) return;
+          lots = new Lots(index, parcels, () => {
+            r.requestRender();
+            place(); // the clicked parcel's outline may have come
+          });
+          r.setLots(lots);
         },
         (e: Error) => console.error(e),
       );
-    }
-
-    // So do the lots' index and, zoomed in, their tiles; without them parcels stay points.
-    let lots: Lots | null = null;
-    loadLotIndex().then(
-      (index) => {
-        if (isGone) return;
-        lots = new Lots(index, parcels, () => {
-          r.requestRender();
-          place(); // the clicked parcel's outline may have come
-        });
-        r.setLots(lots);
-      },
-      (e: Error) => console.error(e),
-    );
+    };
     r.onLotsReady = () => {
       update();
       place();
@@ -298,7 +349,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       const dot = lot ? 0 : dotSize();
       const tip = tooltip.current!;
       tip.querySelector(".tooltip-label")!.textContent = COPY.variables[state.variable];
-      tip.querySelector(".tooltip-value")!.textContent = formatExact(state.variable, parcels.values[state.variable][i]!);
+      tip.querySelector(".tooltip-value")!.textContent = formatExact(state.variable, values![state.variable][i]!);
       tip.style.setProperty("--x", `${at.x}px`);
       tip.style.setProperty("--y", `${at.y - dot / 2}px`);
       tip.classList.add("shown");
@@ -404,18 +455,24 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
       }
       cancelAnimationFrame(overlayFrame);
       isGone = true;
+      for (const a of animations) a.stop();
       lots?.destroy();
       updateHover.current = () => {};
       placePopup.current = () => {};
       drawOverlay.current = () => {};
+      showParcels.current = () => {};
       panZoom.current = null;
       renderer.current = null;
     };
-  }, [parcels, map]);
+  }, [meta]);
+
+  useEffect(() => {
+    if (parcels) showParcels.current(parcels);
+  }, [parcels]);
 
   // Picking a city flies to it. Clearing the pick leaves the view where it is.
   useEffect(() => {
-    if (city === ALL_CITIES) return;
+    if (!parcels || city === ALL_CITIES) return;
     const extent = cityExtent(parcels, city);
     if (extent) panZoom.current?.fitBox(...extent);
   }, [parcels, city]);
@@ -423,12 +480,12 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
-    r.state = { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT], ramp };
+    r.state = parcels && { variable, useMask: mask, city, range: range ?? [0, NO_LIMIT], ramp };
     pickedCity.current = city === ALL_CITIES ? null : meta.cities[city]!.name;
     r.requestRender();
     drawOverlay.current();
     updateHover.current();
-  }, [variable, mask, city, range, ramp, version]);
+  }, [parcels, variable, mask, city, range, ramp, version]);
 
   // Place the popup once it has its content (and so its size), and close it with Escape.
   useLayoutEffect(() => {
@@ -474,6 +531,9 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
         "CONFIG.lotGapFadeTo": { min: 0.25, max: 5, step: 0.05, unit: "m/px" },
         "CONFIG.lotGlow": { min: 0, max: 1, step: 0.05 },
         "CONFIG.selectedRangeTrim": { min: 0, max: 0.2, step: 0.005 },
+        "CONFIG.drawInTime": { min: 0, max: 5000, step: 100, unit: "ms" },
+        "CONFIG.hillshadeFadeTime": { min: 0, max: 3000, step: 50, unit: "ms" },
+        "CONFIG.parcelFadeTime": { min: 0, max: 2000, step: 50, unit: "ms" },
         "CONFIG.histogramBins": { min: 10, max: 120, step: 1 },
         "CONFIG.tooltipMinZoom": { min: 1, max: 100, step: 1 },
         "CONFIG.tooltipPickRadius": { min: 2, max: 30, step: 1, unit: "px" },
@@ -529,6 +589,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
 
   /** Goes to a searched address and opens its popup, or shows all of a street. */
   const goTo = async (result: SearchResult, unit: string | null) => {
+    if (!parcels) return;
     const found = result.parcels;
     const spot = (i: number) => [parcels.x[i]! / 65535, parcels.y[i]! / 65535] as const;
     if (result.kind === "street") {
@@ -606,7 +667,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             selected={useKey}
             selectedName={useName(meta, useKey)}
             onSelect={setUseKey}
-            countOf={countOfUse}
+            countOf={counts ? countOfUse : undefined}
           />
           <ColumnMenu
             id="city"
@@ -617,7 +678,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             selected={city}
             selectedName={cityName(meta, city)}
             onSelect={setCity}
-            countOf={countOfCity}
+            countOf={counts ? countOfCity : undefined}
           />
           <ColumnMenu
             id="variable"
@@ -635,7 +696,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
             type="button"
             ref={filterButton}
             className={range ? "filter-button active" : "filter-button"}
-            disabled={isClassed(variable)}
+            disabled={!parcels || isClassed(variable)}
             aria-label={COPY.filter.button}
             title={COPY.filter.button}
             aria-expanded={isFilterOpen}
@@ -666,6 +727,7 @@ function ParcelMap({ parcels, map }: { parcels: Parcels; map: MapData | null }) 
           <span className="tooltip-label" />
           <span className="tooltip-value" />
         </div>
+        {hasFailed && <p className="status" role="alert">{COPY.loadError}</p>}
         <div className="map-key">
           <ScaleBar ref={scaleBar} />
           <Legend variable={variable} ramp={ramp} key={version} />

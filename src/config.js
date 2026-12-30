@@ -144,6 +144,11 @@ export const CONFIG = {
   glowNear: 0.45, // 0–2; strength of the tight glow (a quarter of the map's resolution)
   glowFar: 0.4, // 0–2; strength of the wide glow (a sixteenth)
 
+  // Opening: the hillshade fades in as the outlines and roads draw themselves in, then the parcels fade in once they've loaded
+  drawInTime: 1500, // ms; every line is drawn from its start to its end over this long (0 for none)
+  hillshadeFadeTime: 800, // ms
+  parcelFadeTime: 200, // ms
+
   // View
   background: "#000000",
   mapFill: 0.94, // share of the map's width or height the county fills at the home view

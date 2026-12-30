@@ -6,7 +6,8 @@ import { COPY } from "./strings.js";
 const TYPING_PAUSE_MS = 120;
 
 interface Props {
-  parcels: Parcels;
+  /** Null until they load; a search typed before then waits for them. */
+  parcels: Parcels | null;
   /** `unit` is the condo unit typed, if any. */
   onChoose: (result: SearchResult, unit: string | null) => void;
 }
@@ -40,6 +41,7 @@ export function AddressSearch({ parcels, onChoose }: Props) {
       setFound(null);
       return;
     }
+    if (!parcels) return;
     let isGone = false;
     const show = (results: SearchResult[] | null) => {
       if (isGone) return;

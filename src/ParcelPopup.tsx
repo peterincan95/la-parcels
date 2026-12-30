@@ -14,7 +14,8 @@ export interface Selection {
 }
 
 interface Props {
-  parcels: Parcels;
+  /** Null until they load. */
+  parcels: Parcels | null;
   /** Null when the popup is closed. */
   selection: Selection | null;
   /** The parcel's address: undefined while it loads, "" if it has none. */
@@ -34,14 +35,14 @@ export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopu
   { parcels, selection, address, variable, onStep, onClose },
   ref,
 ) {
-  const { meta } = parcels;
-  const parcel = selection?.parcel ?? null;
+  const parcel = parcels && selection ? selection.parcel : null;
   const units = selection?.units ?? [];
   const unit = parcel === null ? 0 : units.indexOf(parcel);
   const step = (by: number) => onStep(units[(unit + by + units.length) % units.length]!);
   let useCode = "";
   let city = "";
-  if (parcel !== null) {
+  if (parcels && parcel !== null) {
+    const { meta } = parcels;
     const combo = meta.useCodes.combos[parcels.use[parcel]!]!;
     useCode = [0, 1, 2, 3]
       .map((level) => meta.useCodes.levels[level]![combo[level]!])
@@ -58,7 +59,7 @@ export const ParcelPopup = forwardRef<HTMLDivElement, Props>(function ParcelPopu
       aria-label={address || useCode}
       aria-hidden={parcel === null}
     >
-      {parcel !== null && (
+      {parcels && parcel !== null && (
         <>
           <div className="parcel-head">
             <div>

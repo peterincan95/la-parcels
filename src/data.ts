@@ -150,28 +150,23 @@ function valuePerSqft(total: Uint32Array, sqft: Uint32Array) {
   return out;
 }
 
-async function fetchWithProgress(url: string, size: number, onProgress: (share: number) => void) {
-  const response = await fetch(url);
-  if (!response.ok || !response.body) throw new Error(`${url}: ${response.status}`);
-  const bytes = new Uint8Array(size);
-  const reader = response.body.getReader();
-  let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes.set(value, received);
-    received += value.length;
-    onProgress(received / size);
-  }
-  if (received !== size) throw new Error(`${url}: expected ${size} bytes, got ${received}`);
-  return bytes.buffer;
-}
-
-export async function loadParcels(onProgress: (share: number) => void): Promise<Parcels> {
+export async function loadMeta(): Promise<Meta> {
   const response = await fetch(`${BASE}meta.json`);
   if (!response.ok) throw new Error(`meta.json: ${response.status}`);
-  const meta: Meta = await response.json();
-  const buffer = await fetchWithProgress(`${BASE}parcels.bin`, meta.bytes, onProgress);
+  return response.json();
+}
+
+/** parcels.bin, by far the largest file, so it gives way to the outlines and roads that show first. */
+export async function loadParcelFile(meta: Meta) {
+  const response = await fetch(`${BASE}parcels.bin`, { priority: "low" });
+  if (!response.ok) throw new Error(`parcels.bin: ${response.status}`);
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength !== meta.bytes) throw new Error(`parcels.bin: expected ${meta.bytes} bytes, got ${buffer.byteLength}`);
+  return buffer;
+}
+
+/** The parcels' columns, from parcels.bin. */
+export function readParcels(meta: Meta, buffer: ArrayBuffer): Parcels {
   const column = (name: string) => {
     const { type, offset } = meta.columns.find((c) => c.name === name)!;
     const Type = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[type];

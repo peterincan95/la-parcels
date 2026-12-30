@@ -49,6 +49,15 @@ body,
   text-align: center;
 }
 
+/* Over the map, when the parcels can't load */
+.map > .status {
+  position: absolute;
+  inset: 0;
+  color: var(--text);
+  text-shadow: 0 0 4px #000, 0 0 12px #000;
+  pointer-events: none;
+}
+
 .app {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
