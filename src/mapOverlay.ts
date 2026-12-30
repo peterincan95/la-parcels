@@ -35,6 +35,10 @@ export interface OverlayOptions {
   roads: boolean;
   /** The map's scale, metres per CSS px, for which road names show. */
   metresPerPixel: number;
+  /** How far along its length each outline is drawn, 0–1. The names fade in with them. */
+  outlinesDrawn: number;
+  /** The same for the roads, whose names the overlay draws. */
+  roadsDrawn: number;
 }
 
 /** Names compared without case, accents or punctuation: "La Canada-flintridge" is "La Cañada Flintridge". */
@@ -131,6 +135,27 @@ export class MapOverlay {
     return path;
   }
 
+  /** The first `share` of each ring's length, for drawing the outlines in. */
+  private partialPath(rings: number[][], share: number) {
+    const path = new Path2D();
+    for (const ring of rings) {
+      const n = ring.length / 2;
+      const x = (i: number) => (ring[(i % n) * 2]! / GRID) * this.aspect;
+      const y = (i: number) => ring[(i % n) * 2 + 1]! / GRID;
+      let length = 0;
+      for (let i = 0; i < n; i++) length += Math.hypot(x(i + 1) - x(i), y(i + 1) - y(i));
+      let left = length * share;
+      path.moveTo(x(0), y(0));
+      for (let i = 0; i < n && left > 0; i++) {
+        const step = Math.hypot(x(i + 1) - x(i), y(i + 1) - y(i));
+        const part = step > left ? left / step : 1;
+        path.lineTo(x(i) + (x(i + 1) - x(i)) * part, y(i) + (y(i + 1) - y(i)) * part);
+        left -= step;
+      }
+    }
+    return path;
+  }
+
   draw(camera: Camera, fill: readonly [number, number], options: OverlayOptions) {
     const { context, canvas, ratio, width, height } = this;
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -144,7 +169,9 @@ export class MapOverlay {
     context.setTransform(scale * ratio, 0, 0, -scale * ratio, toScreenX(0) * ratio, toScreenY(0) * ratio);
     context.lineJoin = "round";
     const picked = options.picked === null ? null : cityKey(options.picked);
-    const fine = options.metresPerPixel <= FINE_SCALE ? this.fine : null;
+    const drawn = options.outlinesDrawn;
+    const isPartial = drawn < 1;
+    const fine = options.metresPerPixel <= FINE_SCALE && !isPartial ? this.fine : null;
     const halfX = GRID * (0.5 / (fill[0] * camera.zoom));
     const halfY = GRID * (0.5 / (fill[1] * camera.zoom));
     const view: FineRing["box"] = [camera.x * GRID - halfX, camera.y * GRID - halfY, camera.x * GRID + halfX, camera.y * GRID + halfY];
@@ -154,12 +181,12 @@ export class MapOverlay {
       context.strokeStyle = CONFIG.cityLine;
       context.lineWidth = CONFIG.cityLineWidth / scale;
       if (fine) this.strokeFine(fine.cities.flat(), view);
-      else context.stroke(this.cities);
+      else context.stroke(isPartial ? this.partialPath(this.map.cities.flatMap((c) => c.rings), drawn) : this.cities);
     }
     context.strokeStyle = CONFIG.countyLine;
     context.lineWidth = CONFIG.countyLineWidth / scale;
     if (fine) this.strokeFine(fine.county, view);
-    else context.stroke(this.county);
+    else context.stroke(isPartial ? this.partialPath(this.map.county, drawn) : this.county);
     context.globalAlpha = 1;
     const pickedPath = picked === null ? undefined : this.cityPaths.get(picked);
     if (pickedPath) {
@@ -167,14 +194,14 @@ export class MapOverlay {
       context.lineWidth = CONFIG.pickedCityLineWidth / scale;
       const index = this.map.cities.findIndex((c) => cityKey(c.name) === picked);
       if (fine) this.strokeFine(fine.cities[index]!, view);
-      else context.stroke(pickedPath);
+      else context.stroke(isPartial ? this.partialPath(this.map.cities[index]!.rings, drawn) : pickedPath);
     }
 
     // City names claim their space first; road names fit around them.
     const placed: Box[] = [];
-    if (options.cityLabels) this.drawLabels(camera, fill, toScreenX, toScreenY, picked, placed);
+    if (options.cityLabels) this.drawLabels(camera, fill, toScreenX, toScreenY, picked, placed, drawn);
     if (options.roads && this.roads) {
-      context.globalAlpha = picked === null ? 1 : CONFIG.unpickedOpacity;
+      context.globalAlpha = (picked === null ? 1 : CONFIG.unpickedOpacity) * options.roadsDrawn;
       this.drawRoadLabels(camera, fill, toScreenX, toScreenY, options.metresPerPixel, placed);
       context.globalAlpha = 1;
     }
@@ -263,6 +290,7 @@ export class MapOverlay {
     toScreenY: (share: number) => number,
     picked: string | null,
     placed: Box[],
+    opacity: number,
   ) {
     const { context, ratio, width, height } = this;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -296,7 +324,7 @@ export class MapOverlay {
       if (box.right < 0 || box.left > width || box.bottom < 0 || box.top > height) continue;
       if (placed.some((o) => box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top)) continue;
       placed.push(box);
-      context.globalAlpha = picked === null || thisPicked ? 1 : CONFIG.unpickedOpacity;
+      context.globalAlpha = opacity * (picked === null || thisPicked ? 1 : CONFIG.unpickedOpacity);
       context.fillStyle = thisPicked ? CONFIG.pickedCityLabelColor : CONFIG.cityLabelColor;
       context.strokeText(city.name, x, y);
       context.fillText(city.name, x, y);

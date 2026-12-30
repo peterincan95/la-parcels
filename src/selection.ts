@@ -1,5 +1,5 @@
 /** Filters, counts, histograms and value scales over the loaded parcels. */
-import { VARIABLES, type Parcels, type VariableKey } from "./data";
+import { VARIABLES, type Meta, type Parcels, type VariableKey } from "./data";
 import { COPY } from "./strings.js";
 import { TYPE_CLASSES } from "./typeClasses";
 
@@ -20,8 +20,8 @@ export const fromT = (t: number, scale: Scale, min: number, max: number) =>
   scale === "log" ? Math.exp(Math.log(min) + t * (Math.log(max) - Math.log(min))) : min + t * (max - min);
 
 /** Which use-code combos a pick includes, as 1s and 0s by combo index. */
-export function useMask(parcels: Parcels, key: UseKey) {
-  const { combos } = parcels.meta.useCodes;
+export function useMask(meta: Meta, key: UseKey) {
+  const { combos } = meta.useCodes;
   const ids = key === ALL_USES ? [] : key.split("/").map(Number);
   const mask = new Uint8Array(combos.length);
   combos.forEach((combo, i) => {

@@ -150,6 +150,5 @@ export const COPY = {
 
   map: "Map of LA County parcels, each colored by the selected variable",
   legend: "Color key",
-  loading: "Loading parcels… {percent}%",
   loadError: "The parcel data couldn't be loaded. Check your connection and reload the page.",
 };
