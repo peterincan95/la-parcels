@@ -48,8 +48,8 @@ interface ColumnMenuProps<T> {
   selected: T;
   selectedName: string;
   onSelect: (value: T) => void;
-  /** How many parcels an item would show. Only called while the menu is open. */
-  /** How many parcels an item stands for, shown after its name. Without it, no counts show. */
+  /** How many parcels an item stands for, shown after its name. Without it, no counts show.
+   * Only called while the menu is open. */
   countOf?: (value: T) => number;
   /** Columns kept in the order given, with no sort buttons. */
   unsortedColumns?: number[];
@@ -188,6 +188,12 @@ export function ColumnMenu<T>({
     () => (isOpen ? sortItems(items, orders, countOf) : items),
     [isOpen, items, orders, countOf],
   );
+  // Counts that arrive while the menu is open re-sort it, so the active items move with their names.
+  const [sortedWithCounts, setSortedWithCounts] = useState(Boolean(countOf));
+  if (sortedWithCounts !== Boolean(countOf)) {
+    setSortedWithCounts(Boolean(countOf));
+    if (isOpen) setPath(samePath(sortItems(items, orders), sorted, path));
+  }
   const results = sections.flatMap(([, members]) => members);
 
   const columnCount = columnNames.length;

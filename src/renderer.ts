@@ -14,8 +14,9 @@ import { compile, createPass, type Pass } from "./gl";
 import { LotLayer } from "./lotLayer";
 import { isShown, type Box, type Lots, type LotTile } from "./lots";
 import { Picker } from "./picker";
+import { joinRoutes } from "./roadRoutes";
 import { TYPE_CLASSES } from "./typeClasses";
-import { VARIABLES, isClassed, type HillshadeInfo, type Parcels, type Roads, type VariableKey } from "./data";
+import { VARIABLES, isClassed, type HillshadeInfo, type Meta, type Parcels, type Roads, type VariableKey } from "./data";
 import type { Scale } from "./selection";
 import { USER } from "./userSettings";
 
@@ -28,6 +29,9 @@ const NEAR_SCALE = 5;
 const NEAR_MARGIN = 0.25;
 /** How long a lot tile takes to fade in once it arrives. */
 const TILE_FADE_MS = 250;
+
+/** Road routes at least this long (in the grid's y steps, about 3.5 m) draw in from the start; shorter ones start later. */
+const ROUTE_LENGTH_FROM_START = 6000;
 
 type Stacking = "average" | "random" | "highest";
 
@@ -191,6 +195,7 @@ uniform float u_highlight;  // grey added on fully lit slopes, 0–1
 uniform float u_hillOpacity; // 0–1: the hillshade over the background
 uniform float u_relief;     // 0–1: how much of the shading shows; zoomed far in it fades to flat ground
 uniform sampler2D u_roads;  // road lines, grey in the red channel
+uniform float u_parcels;    // 0–1: how far the parcels have faded in
 out vec4 color;
 float noise(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
@@ -208,7 +213,7 @@ void main() {
       ground = mix(u_background, vec3(grey), texture(u_mask, uv).r * u_hillOpacity);
     }
   }
-  vec4 points = texture(u_scene, v_uv);
+  vec4 points = texture(u_scene, v_uv) * u_parcels;
   vec3 scene = points.rgb + ground * (1.0 - points.a);
   vec3 near = clamp(texture(u_near, v_uv).rgb * u_nearGlow, 0.0, 1.0);
   vec3 far = clamp(texture(u_far, v_uv).rgb * u_farGlow, 0.0, 1.0);
@@ -230,9 +235,16 @@ layout(location = 2) in vec2 a_to;
 uniform vec2 u_center;
 uniform vec2 u_scale;
 uniform vec2 u_viewport;    // device px
+layout(location = 3) in vec2 a_along;   // when in the drawing in the segment starts and ends, 0–1
+uniform float u_drawn;      // 0–1: how far the drawing in has got
 uniform float u_halfWidth;  // device px
 out float v_across;         // device px from the centre line
 void main() {
+  float part = u_drawn >= a_along.y ? 1.0 : (u_drawn - a_along.x) / (a_along.y - a_along.x);
+  if (part <= 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
   vec2 half_viewport = 0.5 * u_viewport;
   vec2 from = (a_from - u_center) * u_scale * half_viewport;
   vec2 to = (a_to - u_center) * u_scale * half_viewport;
@@ -240,6 +252,7 @@ void main() {
   float len = length(along);
   vec2 dir = len > 0.0 ? along / len : vec2(1.0, 0.0);
   vec2 normal = vec2(-dir.y, dir.x);
+  to = mix(from, to, part);
   float reach = u_halfWidth + 0.5;  // half a pixel more, for the soft edge
   vec2 p = mix(from, to, a_corner.x) + dir * (a_corner.x * 2.0 - 1.0) * u_halfWidth + normal * a_corner.y * reach;
   v_across = a_corner.y * reach;
@@ -360,6 +373,12 @@ export class Renderer {
   private colorKey = "";
   private useMask: Uint8Array | null = null;
   private frame = 0;
+  private parcels: Parcels | null = null;
+  /** How far the roads' drawing in has got, and how far the parcels have faded in, 0–1. */
+  roadsDrawn = 1;
+  parcelsShown = 1;
+  /** How far the hillshade has faded in, 0–1. */
+  hillshadeShown = 1;
   private dataAspect: number;
   private hillInfo: HillshadeInfo | null = null;
   private lots: Lots | null = null;
@@ -377,7 +396,7 @@ export class Renderer {
   camera: Camera = { zoom: 1, x: 0.5, y: 0.5 };
   state: MapState | null = null;
 
-  constructor(private canvas: HTMLCanvasElement, private parcels: Parcels) {
+  constructor(private canvas: HTMLCanvasElement, private meta: Meta) {
     const gl = canvas.getContext("webgl2", { antialias: false, depth: false });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
@@ -397,18 +416,37 @@ export class Renderer {
       "u_scene", "u_near", "u_far", "u_nearGlow", "u_farGlow", "u_background",
       "u_hill0", "u_hill1", "u_hill2", "u_mask", "u_hillWeights", "u_hasHill", "u_hillExtent",
       "u_center", "u_scale", "u_flat", "u_ground", "u_shadow", "u_highlight", "u_relief", "u_hillOpacity",
-      "u_roads",
+      "u_roads", "u_parcels",
     ]);
-    this.roadProgram = createPass(gl, ROAD_VERTEX, ROAD_FRAGMENT, ["u_center", "u_scale", "u_brightness", "u_viewport", "u_halfWidth"]);
+    this.roadProgram = createPass(gl, ROAD_VERTEX, ROAD_FRAGMENT, ["u_center", "u_scale", "u_brightness", "u_viewport", "u_halfWidth", "u_drawn"]);
     this.emptyVao = gl.createVertexArray()!;
     this.nearBuffer = gl.createBuffer()!;
     this.pointsVao = gl.createVertexArray()!;
-    gl.bindVertexArray(this.pointsVao);
 
-    const [lon0, lat0, lon1, lat1] = parcels.meta.bounds;
+    const [lon0, lat0, lon1, lat1] = meta.bounds;
     const midLat = ((lat0 + lat1) / 2) * (Math.PI / 180);
     this.dataAspect = ((lon1 - lon0) * Math.cos(midLat)) / (lat1 - lat0);
 
+    this.colorTexture = gl.createTexture()!;
+    this.useTexture = gl.createTexture()!;
+    for (const texture of [this.colorTexture, this.useTexture]) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, texture === this.colorTexture ? gl.LINEAR : gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, texture === this.colorTexture ? gl.LINEAR : gl.NEAREST);
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.enable(gl.BLEND);
+    // Colour blends over what's below; the canvas stays opaque.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /** Hands the parcels to the GPU, once they've loaded. */
+  setParcels(parcels: Parcels) {
+    const { gl, program } = this;
+    this.parcels = parcels;
+    gl.bindVertexArray(this.pointsVao);
     const attribute = (name: string, data: ArrayBufferView, size: number, type: number, options: { normalized?: boolean; integer?: boolean } = {}) => {
       const buffer = gl.createBuffer()!;
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -437,27 +475,15 @@ export class Renderer {
       gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
       this.valueBuffers[key] = buffer;
     }
-
-    this.colorTexture = gl.createTexture()!;
-    this.useTexture = gl.createTexture()!;
-    for (const texture of [this.colorTexture, this.useTexture]) {
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, texture === this.colorTexture ? gl.LINEAR : gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, texture === this.colorTexture ? gl.LINEAR : gl.NEAREST);
-    }
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.enable(gl.BLEND);
-    // Colour blends over what's below; the canvas stays opaque.
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.requestRender();
   }
 
   /**
    * Loads the hillshade levels (coarsest first, so relief shows early) and the county
-   * mask. A level larger than the GPU's texture limit is skipped.
+   * mask. A level larger than the GPU's texture limit is skipped. `onReady` runs once the
+   * first level can show.
    */
-  setHillshade(info: HillshadeInfo, load: (file: string) => Promise<ImageBitmap>) {
+  setHillshade(info: HillshadeInfo, load: (file: string) => Promise<ImageBitmap>, onReady: () => void) {
     const { gl } = this;
     this.hillInfo = info;
     // Coarse to fine: the largest averaging factor first.
@@ -482,7 +508,9 @@ export class Renderer {
         this.maskTexture = upload(await load(info.mask), false);
         for (const [i, level] of info.levels.entries()) {
           if (level.width > maxSize || level.height > maxSize) continue;
+          const isFirst = !this.hillTextures.some(Boolean);
           this.hillTextures[i] = upload(await load(level.file), true);
+          if (isFirst) onReady();
           this.requestRender();
         }
       } catch (error) {
@@ -537,14 +565,14 @@ export class Renderer {
 
   /** The map's scale: metres of ground per CSS pixel. */
   metresPerPixel() {
-    const [, lat0, , lat1] = this.parcels.meta.bounds;
+    const [, lat0, , lat1] = this.meta.bounds;
     const cssHeight = this.canvas.height / (window.devicePixelRatio || 1);
     return ((lat1 - lat0) * 111_320) / (cssHeight * this.fill[1] * this.camera.zoom);
   }
 
   /** Metres of ground per CSS pixel across the map at its centre, for the scale bar. */
   metresAcross() {
-    const [lon0, lat0, lon1, lat1] = this.parcels.meta.bounds;
+    const [lon0, lat0, lon1, lat1] = this.meta.bounds;
     const latitude = ((lat0 + this.camera.y * (lat1 - lat0)) * Math.PI) / 180;
     // A degree of longitude on the WGS84 ellipsoid
     const perDegree = 111_412.84 * Math.cos(latitude) - 93.5 * Math.cos(3 * latitude);
@@ -552,9 +580,9 @@ export class Renderer {
     return ((lon1 - lon0) * perDegree) / (cssWidth * this.fill[0] * this.camera.zoom);
   }
 
-  /** The grid over the parcels, for picking and for the points near the view; made when first needed. */
+  /** The grid over the parcels, for picking and for the points near the view; made when first needed, once they've loaded. */
   get picker() {
-    return (this.pickerCache ??= new Picker(this.parcels));
+    return (this.pickerCache ??= new Picker(this.parcels!));
   }
 
   setLots(lots: Lots) {
@@ -583,18 +611,35 @@ export class Renderer {
   setRoads(roads: Roads) {
     const { gl } = this;
     const { lineStarts, vertices, tierLineCounts } = roads;
-    const segments = new Uint16Array((vertices.length / 2 - lineStarts.length + 1) * 4);
+    const segments = new Uint16Array((vertices.length / 2 - lineStarts.length + 1) * 6);
+    const routes = joinRoutes(roads, this.dataAspect);
     const tierEnds: number[] = [];
     let line = 0;
     let written = 0;
     for (const count of tierLineCounts) {
       for (const last = line + count; line < last; line += 1) {
-        for (let vertex = lineStarts[line]!; vertex < lineStarts[line + 1]! - 1; vertex += 1) {
-          segments.set(vertices.subarray(vertex * 2, vertex * 2 + 4), written);
-          written += 4;
+        const first = lineStarts[line]!;
+        const end = lineStarts[line + 1]! - 1;
+        const isReversed = routes.reversed[line] === 1;
+        const total = routes.totals[line]! || 1;
+        // Short routes start late, or the ramps along a freeway would show as dots before it does.
+        const begin = 1 - Math.min(1, total / ROUTE_LENGTH_FROM_START);
+        const share = (along: number) => Math.min(65535, Math.round((begin + (1 - begin) * (along / total)) * 65535));
+        let along = routes.starts[line]!;
+        for (let i = 0; i < end - first; i += 1) {
+          const vertex = isReversed ? end - 1 - i : first + i;
+          const [from, to] = isReversed ? [vertex + 1, vertex] : [vertex, vertex + 1];
+          segments[written] = vertices[from * 2]!;
+          segments[written + 1] = vertices[from * 2 + 1]!;
+          segments[written + 2] = vertices[to * 2]!;
+          segments[written + 3] = vertices[to * 2 + 1]!;
+          segments[written + 4] = share(along);
+          along += routes.segmentLengths[vertex]!;
+          segments[written + 5] = share(along);
+          written += 6;
         }
       }
-      tierEnds.push(written / 2);
+      tierEnds.push(written / 6);
     }
     const buffer = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -602,21 +647,21 @@ export class Renderer {
     const corners = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, corners);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
-    // Each segment is 4 uint16s (from x, y, to x, y); a tier's VAO starts at its first segment.
+    // Each segment is 6 uint16s (from x, y, to x, y, and when in the drawing in it starts and ends); a tier's VAO starts at its first segment.
     const tiers = tierEnds.map((end, tier) => {
-      const first = tier === 0 ? 0 : tierEnds[tier - 1]! / 2;
+      const first = tier === 0 ? 0 : tierEnds[tier - 1]!;
       const vao = gl.createVertexArray()!;
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, corners);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      for (const [location, offset] of [[1, 0], [2, 4]] as const) {
+      for (const [location, offset] of [[1, 0], [2, 4], [3, 8]] as const) {
         gl.enableVertexAttribArray(location);
-        gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 8, first * 8 + offset);
+        gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 12, first * 12 + offset);
         gl.vertexAttribDivisor(location, 1);
       }
-      return { vao, count: end / 2 - first };
+      return { vao, count: end - first };
     });
     gl.bindVertexArray(this.pointsVao);
     this.roadLines = { tiers };
@@ -638,11 +683,12 @@ export class Renderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     // Between lots, the streets show for themselves, so their lines go as the lots come in.
     const left = 1 - this.lotsShown();
-    if (!roadLines || !(USER.roads ?? true) || left === 0) return;
+    if (!roadLines || !(USER.roads ?? true) || left === 0 || this.roadsDrawn === 0) return;
     gl.useProgram(roadProgram.program);
     gl.uniform2f(roadProgram.uniforms.u_viewport!, targets.roads.width, targets.roads.height);
     gl.uniform2f(roadProgram.uniforms.u_center!, camera.x, camera.y);
     gl.uniform2f(roadProgram.uniforms.u_scale!, 2 * this.fill[0] * camera.zoom, 2 * this.fill[1] * camera.zoom);
+    gl.uniform1f(roadProgram.uniforms.u_drawn!, this.roadsDrawn);
     gl.enable(gl.BLEND);
     // Where roads cross, the brighter one shows rather than the two adding up.
     gl.blendEquation(gl.MAX);
@@ -672,8 +718,8 @@ export class Renderer {
   private orderBuffer(variable: VariableKey | "random") {
     const existing = this.orderBuffers[variable];
     if (existing) return existing;
-    const n = this.parcels.meta.count;
-    const values = variable === "random" ? Uint32Array.from({ length: n }, (_, i) => scatter(i)) : this.parcels.values[variable];
+    const n = this.meta.count;
+    const values = variable === "random" ? Uint32Array.from({ length: n }, (_, i) => scatter(i)) : this.parcels!.values[variable];
     // value × 2^22 + index stays an exact integer in a double (values < 2^31, n < 2^22),
     // so one numeric sort orders by value and keeps the index.
     const keys = new Float64Array(n);
@@ -795,24 +841,24 @@ export class Renderer {
     // Transparent, so the composite can put the points over the hillshade.
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (state) this.drawParcels(state, camera, targets.scene);
+    if (state && this.parcels) this.drawParcels(state, this.parcels, camera, targets.scene);
     this.drawRoads(targets);
     this.drawGlow(targets, [r!, g!, b!]);
-    if (state && !this.isPreparing) {
+    if (state && this.parcels && this.parcelsShown === 1 && !this.isPreparing) {
       this.isPreparing = true;
       this.prepareOrders();
     }
   }
 
   /** The points, and zoomed in the lots over them. */
-  private drawParcels(state: MapState, camera: Camera, scene: Target) {
+  private drawParcels(state: MapState, parcels: Parcels, camera: Camera, scene: Target) {
     const { gl, lots, lotLayer } = this;
     const metresPerPixel = this.metresPerPixel();
     if (metresPerPixel > NEAR_SCALE) {
       this.near = null;
       const stacking = this.stacking(state.variable);
       const order = stacking === "average" ? null : this.orderBuffer(stacking === "random" ? "random" : state.variable);
-      return this.drawPoints(state, camera, order, [{ first: 0, count: this.parcels.meta.count, opacity: 1 }], scene);
+      return this.drawPoints(state, camera, order, [{ first: 0, count: this.meta.count, opacity: 1 }], scene);
     }
 
     const shown = this.lotsShown();
@@ -839,7 +885,7 @@ export class Renderer {
       const style = variableStyle(state.variable);
       const ratio = window.devicePixelRatio || 1;
       lotLayer.draw(
-        tiles, state, this.parcels.values[state.variable], camera,
+        tiles, state, parcels.values[state.variable], camera,
         [2 * this.fill[0] * camera.zoom, 2 * this.fill[1] * camera.zoom],
         [scene.width, scene.height],
         {
@@ -869,8 +915,8 @@ export class Renderer {
       near.box[2] - near.box[0] < 4 * (view[2] - view[0])
     ) return near;
     const box = this.viewBox(NEAR_MARGIN);
-    const found = this.picker.within(box).filter((i) => isShown(this.parcels, state, i));
-    const values = this.parcels.values[state.variable];
+    const found = this.picker.within(box).filter((i) => isShown(this.parcels!, state, i));
+    const values = this.parcels!.values[state.variable];
     // As in orderBuffer: a number that sorts into drawing order and keeps the parcel's index.
     const scale = values instanceof Float32Array ? DECIMAL_SCALE : 1;
     const rank = stacking === "highest" ? (i: number) => Math.round(values[i]! * scale) : scatter;
@@ -918,7 +964,7 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.valueBuffers[state.variable]);
     const valueLocation = gl.getAttribLocation(this.program, "a_value");
     gl.enableVertexAttribArray(valueLocation);
-    const column = this.parcels.values[state.variable];
+    const column = this.parcels!.values[state.variable];
     const valueType = column instanceof Float32Array ? gl.FLOAT : column instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     gl.vertexAttribPointer(valueLocation, 1, valueType, false, 0, 0);
 
@@ -1011,10 +1057,11 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE9);
     gl.bindTexture(gl.TEXTURE_2D, targets.roads.texture);
     gl.uniform1i(composite.uniforms.u_roads!, 9);
+    gl.uniform1f(composite.uniforms.u_parcels!, this.parcelsShown);
     gl.uniform1i(composite.uniforms.u_near!, 1);
     gl.uniform1i(composite.uniforms.u_far!, 2);
-    gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear * glow : 0);
-    gl.uniform1f(composite.uniforms.u_farGlow!, glowing ? CONFIG.glowFar * glow : 0);
+    gl.uniform1f(composite.uniforms.u_nearGlow!, glowing ? CONFIG.glowNear * glow * this.parcelsShown : 0);
+    gl.uniform1f(composite.uniforms.u_farGlow!, glowing ? CONFIG.glowFar * glow * this.parcelsShown : 0);
     gl.uniform3f(composite.uniforms.u_background!, background[0]!, background[1]!, background[2]!);
     const weights = this.hillWeights();
     gl.uniform1i(composite.uniforms.u_hasHill!, weights ? 1 : 0);
@@ -1038,7 +1085,7 @@ export class Renderer {
       gl.uniform1f(composite.uniforms.u_shadow!, CONFIG.hillshadeShadow);
       gl.uniform1f(composite.uniforms.u_highlight!, CONFIG.hillshadeHighlight / 255);
       gl.uniform1f(composite.uniforms.u_relief!, this.reliefShown());
-      gl.uniform1f(composite.uniforms.u_hillOpacity!, CONFIG.hillshadeOpacity);
+      gl.uniform1f(composite.uniforms.u_hillOpacity!, CONFIG.hillshadeOpacity * this.hillshadeShown);
     }
     run(null);
     gl.activeTexture(gl.TEXTURE0);
